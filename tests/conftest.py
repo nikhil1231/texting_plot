@@ -218,7 +218,10 @@ def wa_ios_db(tmp_path) -> dict:
     ])
     con.executemany("INSERT INTO ZWAGROUPMEMBER VALUES (?,?,?,?)", [
         (1, "99999@lid", "Alice Smith", "Alice"),          # same person as the phone number above
-        (2, "61400000002@s.whatsapp.net", None, "Bob"),
+        (2, "61400000002@s.whatsapp.net", "", "Bob"),
+        (3, "61400000003@s.whatsapp.net", "", "+EAA="),        # encoded blob, not a name
+        (4, "61400000004@s.whatsapp.net", "", "+GLeLv9gG"),
+        (5, "55555@lid", "", "+EAA="),                         # Dave again, by private id
     ])
     con.execute("INSERT INTO ZWAPROFILEPUSHNAME VALUES (1, '61400000002@s.whatsapp.net', 'Bobby')")
     t = T0 - APPLE_EPOCH
@@ -229,11 +232,14 @@ def wa_ios_db(tmp_path) -> dict:
     msgs.append((1, 0, None, 1, None, t + 60 * 10))
     # group: alice via @lid, bob, me, and a system notice
     msgs += [(2, 0, 1, 0, "hi group", t + 3600), (2, 0, 2, 0, "yo", t + 3660),
-             (2, 1, None, 0, "hello both", t + 3720), (2, 0, None, 6, None, t + 3000)]
+             (2, 1, None, 0, "hello both", t + 3720), (2, 0, None, 6, None, t + 3000),
+             (2, 0, 3, 0, "carol here", t + 3780), (2, 0, 4, 0, "dave here", t + 3840),
+             (2, 0, 5, 0, "dave via lid", t + 3900)]
     # status update: skipped
     msgs.append((3, 1, None, 0, "my status", t))
     con.executemany("INSERT INTO ZWAMESSAGE(ZCHATSESSION, ZISFROMME, ZGROUPMEMBER, ZMESSAGETYPE, ZTEXT, "
                     "ZMESSAGEDATE) VALUES (?,?,?,?,?,?)", msgs)
+    con.execute("UPDATE ZWAMESSAGE SET ZPUSHNAME = 'Carol' WHERE ZTEXT = 'carol here'")
     con.commit()
     con.close()
 
@@ -249,4 +255,17 @@ def wa_ios_db(tmp_path) -> dict:
         lines.append(f"{stamp(T0 + 60 * i)} - {who}: alice msg {i}")
     lines.append(f"{stamp(T0 + 600)} - Alice Smith: <Media omitted>")
     txt = write(tmp_path / "txt" / "WhatsApp Chat with Alice Smith.txt", "\n".join(lines) + "\n")
-    return {"db": db, "dir": tmp_path / "backup", "txt": txt}
+    # WhatsApp's address book (ContactsV2.sqlite): Dave's phone number <-> private id
+    book = tmp_path / "backup" / "b8" / "b8548dc30aa1030df0ce18ef08b882cf7ab5212f"
+    book.parent.mkdir(parents=True)
+    con = sqlite3.connect(book)
+    con.execute("CREATE TABLE ZWAADDRESSBOOKCONTACT (Z_PK INTEGER PRIMARY KEY, ZWHATSAPPID TEXT, ZLID TEXT, "
+                "ZFULLNAME TEXT, ZGIVENNAME TEXT, ZLASTNAME TEXT)")
+    con.executemany("INSERT INTO ZWAADDRESSBOOKCONTACT(ZWHATSAPPID, ZLID, ZFULLNAME, ZGIVENNAME, ZLASTNAME) "
+                    "VALUES (?,?,?,?,?)", [
+                        ("61400000004@s.whatsapp.net", "55555@lid", "Dave Davies", "Dave", "Davies"),
+                        ("61400000009@s.whatsapp.net", None, "Nobody Here", None, None),
+                    ])
+    con.commit()
+    con.close()
+    return {"db": db, "dir": tmp_path / "backup", "txt": txt, "book": book}

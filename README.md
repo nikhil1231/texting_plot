@@ -10,7 +10,7 @@ Nothing leaves your computer: the server listens on `127.0.0.1` and all data is 
 
 | Platform | What to import |
 |---|---|
-| **WhatsApp** | Every chat from an iPhone backup (`ChatStorage.sqlite`, backup file `7c7fba66680ef796b916b067077cc246adacf01d`), or "Export chat" `.txt` / `.zip` (Android and iOS, any locale or date order, 12/24h). Chats already imported from `.txt` are replaced by the database copy, not double-counted. |
+| **WhatsApp** | Every chat from an iPhone backup (`ChatStorage.sqlite`, backup file `7c7fba66680ef796b916b067077cc246adacf01d`), or "Export chat" `.txt` / `.zip` (Android and iOS, any locale or date order, 12/24h). Also add `ContactsV2.sqlite` (backup file `b8548dc30aa1030df0ce18ef08b882cf7ab5212f`) to link WhatsApp private ids (`lid:`) to phone numbers. Chats already imported from `.txt` are replaced by the database copy, not double-counted. |
 | **Messenger** | Facebook "Download your information" (JSON), old and current `your_facebook_activity/` layouts, plus the 2024+ end-to-end-encrypted chat download |
 | **Instagram** | "Download your information" (JSON): current `your_instagram_activity/` layout, the 2020–23 layout, and the pre-2020 `messages.json` |
 | **Snapchat** | My Data export, `chat_history.json` / `snap_history.json` (2019 and 2022+ formats) |

@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 from ..model import ParsedSource
 from ..util import normalize_name
@@ -177,6 +178,20 @@ IOS_TABLES = {"zwamessage", "zwachatsession"}
 IOS_OWNER = "(me)"
 
 
+_ENCODED = re.compile(r"\+[A-Za-z0-9+/]{3,}={0,2}")
+
+
+def _clean_name(name) -> Optional[str]:
+    """Contact names as stored by the app; newer versions keep encoded blobs such as '+EAA=' in
+    ZFIRSTNAME, and many fields are empty strings rather than NULL."""
+    if not isinstance(name, str):
+        return None
+    name = name.strip()
+    if not name or _ENCODED.fullmatch(name):
+        return None
+    return name
+
+
 def _jid_handle(jid: str) -> str:
     """'447700900123@s.whatsapp.net' -> '+447700900123'; '1234@lid' -> 'lid:1234'."""
     user, _, domain = (jid or "").partition("@")
@@ -198,7 +213,8 @@ def parse_ios_db(path) -> ParsedSource:
         cols = {r[1] for r in con.execute("PRAGMA table_info(ZWAMESSAGE)")}
         push = {}
         try:
-            push = {jid: n for jid, n in con.execute("SELECT ZJID, ZPUSHNAME FROM ZWAPROFILEPUSHNAME") if n}
+            push = {jid: _clean_name(n) for jid, n in con.execute("SELECT ZJID, ZPUSHNAME FROM ZWAPROFILEPUSHNAME")
+                    if _clean_name(n)}
         except sqlite3.Error:
             pass
 
@@ -207,7 +223,7 @@ def parse_ios_db(path) -> ParsedSource:
                 "SELECT Z_PK, ZCONTACTJID, ZPARTNERNAME, ZSESSIONTYPE FROM ZWACHATSESSION"):
             if not jid or stype in (2, 3) or jid.endswith(("@broadcast", "@newsletter")) or jid == "status@broadcast":
                 continue  # status updates, broadcast lists, channels
-            sessions[pk] = (jid, name or push.get(jid) or _jid_handle(jid), jid.endswith("@g.us"))
+            sessions[pk] = (jid, _clean_name(name) or push.get(jid) or _jid_handle(jid), jid.endswith("@g.us"))
 
         members = {}
         member_names = {}
@@ -216,7 +232,9 @@ def parse_ios_db(path) -> ParsedSource:
                     "SELECT Z_PK, ZMEMBERJID, ZCONTACTNAME, ZFIRSTNAME FROM ZWAGROUPMEMBER"):
                 if jid:
                     members[pk] = jid
-                    member_names.setdefault(jid, cname or fname or push.get(jid))
+                    n = _clean_name(cname) or _clean_name(fname) or push.get(jid)
+                    if n or jid not in member_names:
+                        member_names[jid] = member_names.get(jid) or n
         except sqlite3.Error:
             pass
 
@@ -227,8 +245,19 @@ def parse_ios_db(path) -> ParsedSource:
         for jid, name, is_group in sessions.values():
             if not is_group:
                 names.setdefault(jid, name)
+        # Group members with no saved contact name: the name they set on their own profile,
+        # as last seen on one of their messages.
+        pushcol = "m.ZPUSHNAME" if "ZPUSHNAME" in cols else "NULL"
+        for member, pname in con.execute(
+                f"SELECT m.ZGROUPMEMBER, {pushcol} FROM ZWAMESSAGE m WHERE m.ZGROUPMEMBER IS NOT NULL "
+                "ORDER BY m.ZMESSAGEDATE"):
+            jid = members.get(member)
+            if jid and _clean_name(pname) and not member_names.get(jid):
+                push[jid] = _clean_name(pname)
         for jid, name in member_names.items():
-            names.setdefault(jid, name)
+            name = name or push.get(jid)
+            if name and (not names.get(jid) or names[jid] == _jid_handle(jid)):
+                names[jid] = name
         by_name: dict = {}
         for jid, name in names.items():
             if jid.endswith("@s.whatsapp.net") and name:
@@ -255,7 +284,6 @@ def parse_ios_db(path) -> ParsedSource:
             if not is_group:
                 conv.participants.add(handle(jid))
 
-        pushcol = "m.ZPUSHNAME" if "ZPUSHNAME" in cols else "NULL"
         for sess, from_me, member, mtype, text, date, pname in con.execute(
                 f"SELECT m.ZCHATSESSION, m.ZISFROMME, m.ZGROUPMEMBER, m.ZMESSAGETYPE, m.ZTEXT, m.ZMESSAGEDATE, "
                 f"{pushcol} FROM ZWAMESSAGE m ORDER BY m.ZMESSAGEDATE"):
@@ -278,4 +306,35 @@ def parse_ios_db(path) -> ParsedSource:
         con.close()
     for c in src.conversations.values():
         c.participants.add(IOS_OWNER)
+    return src
+
+
+IOS_CONTACTS_TABLES = {"zwaaddressbookcontact"}
+
+
+def parse_ios_contacts(path) -> ParsedSource:
+    """WhatsApp's copy of the iPhone address book (ContactsV2.sqlite; backup file id
+    b8548dc30aa1030df0ce18ef08b882cf7ab5212f). It records each contact's private id (@lid)
+    next to their phone number, which links the two kinds of handle without guessing."""
+    import sqlite3
+    src = ParsedSource("whatsapp", "WhatsApp contacts (iPhone)")
+    src.owner = IOS_OWNER
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(ZWAADDRESSBOOKCONTACT)")}
+        pick = [c if c in cols else "NULL" for c in
+                ("ZWHATSAPPID", "ZLID", "ZFULLNAME", "ZGIVENNAME", "ZLASTNAME", "ZBUSINESSNAME")]
+        seen = set()
+        for jid, lid, full, given, last, biz in con.execute(f"SELECT {', '.join(pick)} FROM ZWAADDRESSBOOKCONTACT"):
+            name = (_clean_name(full) or _clean_name(" ".join(x for x in (given, last) if _clean_name(x)))
+                    or _clean_name(biz))
+            handles = [_jid_handle(j) for j in (jid, lid) if isinstance(j, str) and "@" in j]
+            for h in handles:
+                if name:
+                    src.display_names.setdefault(h, name)
+            if len(handles) == 2 and tuple(handles) not in seen:
+                seen.add(tuple(handles))
+                src.links.append(tuple(handles))
+    finally:
+        con.close()
     return src

@@ -126,7 +126,7 @@ function JobView({ job }: { job: Job }) {
           {job.results.map((r, i) => (
             <div key={i} className="job-result">
               <PlatformDot p={r.platform} /> <b>{PLATFORM_NAME[r.platform] ?? r.label}</b>: +{fmt(r.messages)} messages
-              {r.duplicates > 0 && <span className="muted"> ({fmt(r.duplicates)} already imported)</span>}{(r.replaced ?? 0) > 0 && <span className="muted"> (replaced {fmt(r.replaced!)} from an earlier export)</span>}, {fmt(r.conversations)} {r.conversations === 1 ? "chat" : "chats"}
+              {r.duplicates > 0 && <span className="muted"> ({fmt(r.duplicates)} already imported)</span>}{(r.replaced ?? 0) > 0 && <span className="muted"> (replaced {fmt(r.replaced!)} from an earlier export)</span>}{(r.linked ?? 0) > 0 && <span className="muted"> · linked {fmt(r.linked!)} {r.linked === 1 ? "person" : "people"} across ids</span>}, {fmt(r.conversations)} {r.conversations === 1 ? "chat" : "chats"}
               {!r.owner && <div className="warn-text small">Couldn't tell which participant is you — set it in <a href="#/identities">Identities</a>.</div>}
             </div>
           ))}

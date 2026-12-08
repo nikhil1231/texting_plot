@@ -138,15 +138,27 @@ def test_everything_at_once(exports):
 
 
 def test_whatsapp_ios_db(wa_ios_db):
-    s = one(wa_ios_db["dir"])  # found by sniffing the extensionless file
+    s = one(wa_ios_db["db"].parent)  # found by sniffing the extensionless file
     assert s.platform == "whatsapp" and s.precise and s.owner == "(me)"
     assert set(s.conversations) == {"jid:61400000001@s.whatsapp.net", "jid:120363000000@g.us"}
     assert s.conversations["jid:120363000000@g.us"].is_group is True
-    assert kinds(s) == {"text": 13, "media": 1, "system": 1}
+    assert kinds(s) == {"text": 16, "media": 1, "system": 1}
     group = [m for m in s.messages if m.conversation == "jid:120363000000@g.us" and m.kind == "text"]
     # the @lid member folded onto Alice's phone number; Bob named by his push name
-    assert [m.sender for m in group] == ["+61400000001", "+61400000002", "(me)"]
+    assert [m.sender for m in group] == ["+61400000001", "+61400000002", "(me)", "+61400000003", "+61400000004",
+                                         "lid:55555"]
     assert s.display_names["+61400000001"] == "Alice Smith"
     assert s.display_names["+61400000002"] == "Bob"
+    # encoded ZFIRSTNAME blobs are not names: fall back to the message push name, else the number
+    assert s.display_names["+61400000003"] == "Carol"
+    assert "+61400000004" not in s.display_names
     first = min(s.messages, key=lambda m: m.ts)
     assert first.ts == T0
+
+
+def test_whatsapp_ios_contacts(wa_ios_db):
+    s = one(wa_ios_db["book"])
+    assert s.links == [("+61400000004", "lid:55555")] and not s.messages
+    assert s.display_names["lid:55555"] == "Dave Davies"
+    sources, detected = load_path(wa_ios_db["dir"], UTC)
+    assert detected == {"whatsapp-ios-db": 1, "whatsapp-ios-contacts": 1}

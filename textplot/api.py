@@ -32,7 +32,8 @@ WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 PLATFORM_HELP = {
     "whatsapp": "Every chat at once: make an unencrypted iPhone backup (Apple Devices / Finder) and drop "
                 "ChatStorage.sqlite, the backup file 7c7fba66680ef796b916b067077cc246adacf01d, or the whole "
-                "backup folder path. One chat: ⋮ → More → Export chat → Without media, then drop the .txt or .zip.",
+                "backup folder path; also drop ContactsV2.sqlite (backup file b8548dc30aa1030df0ce18ef08b882cf7ab5212f) "
+                "to link private ids to phone numbers. One chat: ⋮ → More → Export chat → Without media, then drop the .txt or .zip.",
     "messenger": "Facebook → Settings → Download your information → Messages, format JSON. "
                  "Drop the .zip (or the extracted folder path). End-to-end-encrypted chats: "
                  "Messenger → Settings → Privacy → End-to-end encrypted chats → Message storage → Download.",
@@ -297,7 +298,10 @@ def create_app(db_path: str = "textplot.db") -> FastAPI:
                 "SELECT platform, handle, display_name FROM handles WHERE person_id = ?", (pid,))]
             n = store.con.execute("SELECT COALESCE(SUM(message_count),0) FROM conversations WHERE counterpart_id = ?",
                                   (pid,)).fetchone()[0]
-            info[pid] = {"id": pid, "name": p["name"], "handles": hs, "messages": n}
+            # people only seen in group chats: count what they wrote
+            sent = store.con.execute("SELECT COUNT(*) FROM messages m JOIN handles h ON h.id = m.handle_id "
+                                     "WHERE h.person_id = ? AND m.kind != 'system'", (pid,)).fetchone()[0]
+            info[pid] = {"id": pid, "name": p["name"], "handles": hs, "messages": max(n, sent)}
         return [{**s, "a": info[s["a"]], "b": info[s["b"]]} for s in sugg]
 
     @app.post("/api/people/suggestions/dismiss")

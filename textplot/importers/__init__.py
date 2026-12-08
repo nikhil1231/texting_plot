@@ -190,6 +190,8 @@ def classify(files: list[InputFile], platform_hint: Optional[str] = None) -> dic
             tables = _sqlite_tables(f.path)
             if whatsapp.IOS_TABLES <= tables:
                 groups["whatsapp-ios-db"].append(f)
+            elif whatsapp.IOS_CONTACTS_TABLES <= tables:
+                groups["whatsapp-ios-contacts"].append(f)
             elif {"messages", "conversations", "accounts"} <= tables:
                 groups["skype-db"].append(f)
             elif {"message", "handle", "chat"} <= tables:
@@ -215,6 +217,8 @@ def parse_groups(groups: dict, ctx: Context) -> list[ParsedSource]:
             out.extend(whatsapp.parse(files, ctx))
         elif kind == "whatsapp-ios-db":
             out.extend(whatsapp.parse_ios_db(f.path) for f in files)
+        elif kind == "whatsapp-ios-contacts":
+            out.extend(whatsapp.parse_ios_contacts(f.path) for f in files)
         elif kind == "snapchat":
             out.extend(others.parse_snapchat(files, ctx))
         elif kind == "skype-db":
@@ -232,7 +236,7 @@ def parse_groups(groups: dict, ctx: Context) -> list[ParsedSource]:
     for s in out:
         if not s.owner:
             s.owner = s.infer_owner()
-    return [s for s in out if s.messages]
+    return [s for s in out if s.messages or s.links]
 
 
 def load_path(paths, ctx: Optional[Context] = None, platform_hint: Optional[str] = None):

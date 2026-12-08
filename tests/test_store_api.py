@@ -248,3 +248,26 @@ def test_whatsapp_db_replaces_txt_export(store, wa_ios_db):
     assert r3["messages"] == 2 or r3["source_id"] is None
     n2 = store.con.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ?", (convs[0][0],)).fetchone()[0]
     assert n2 == n
+
+
+def test_whatsapp_address_book_links_private_ids(store, wa_ios_db):
+    def person(h):
+        return store.con.execute("SELECT p.id, p.name FROM handles h JOIN persons p ON p.id = h.person_id "
+                                 "WHERE h.handle = ?", (h,)).fetchone()
+    # address book first: nothing to link yet, so the link waits for the chats
+    r = ingest(store, wa_ios_db["book"])[0]
+    assert r["linked"] == 0 and r["source_id"] is None
+    r = ingest(store, wa_ios_db["db"].parent)[0]
+    assert r["linked"] == 1
+    assert person("+61400000004")[0] == person("lid:55555")[0]
+    assert person("lid:55555")[1] == "Dave Davies"
+
+
+def test_whatsapp_backup_folder_links_in_one_go(store, wa_ios_db):
+    results = ingest(store, wa_ios_db["dir"])
+    assert [r["linked"] for r in results] == [0, 1]
+    pids = {r[0] for r in store.con.execute(
+        "SELECT person_id FROM handles WHERE handle IN ('+61400000004', 'lid:55555')")}
+    assert len(pids) == 1
+    # no suggestion left to make by hand for Dave
+    assert not [s for s in store.suggestions() if s["a"] in pids or s["b"] in pids]

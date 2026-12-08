@@ -214,7 +214,9 @@ class Store:
 
     def ingest_all(self, sources: list, origin: str = "") -> list:
         """Ingest several sources, those that name their owner first (helps owner guessing)."""
-        return [self.ingest(s, origin) for s in sorted(sources, key=lambda s: s.owner is None)]
+        # links-only sources (address books) last, so the handles they connect already exist
+        return [self.ingest(s, origin) for s in
+                sorted(sources, key=lambda s: (not s.messages, s.owner is None))]
 
     def ingest(self, src: ParsedSource, origin: str = "") -> dict:
         """Store a parsed source. Re-importing overlapping data is de-duplicated."""
@@ -295,14 +297,54 @@ class Store:
                 con.execute("DELETE FROM sources WHERE id != ? AND message_count = 0 AND platform = ?",
                             (sid, src.platform))
                 self._gc()
+            linked = self._apply_links(src)
             if inserted == 0:
                 con.execute("DELETE FROM sources WHERE id = ?", (sid,))
                 sid = None
             self.refresh()
             con.commit()
             return {"source_id": sid, "platform": src.platform, "label": src.label, "owner": owner,
-                    "messages": inserted, "duplicates": dups, "replaced": replaced,
+                    "messages": inserted, "duplicates": dups, "replaced": replaced, "linked": linked,
                     "conversations": len(conv_ids), "warnings": src.warnings}
+
+    # ------------------------------------------------------------------ known identity links
+    def _apply_links(self, src: ParsedSource) -> int:
+        """Merge people whose handles a source says are the same person (e.g. a WhatsApp private
+        id and a phone number, from the app's address book). Links whose handles are not stored
+        yet are kept and applied by later imports. Returns the number of merges made."""
+        con = self.con
+        pending = self.get_setting("pending_links", {}) or {}
+        todo = [tuple(x) for x in pending.get(src.platform, [])]
+        todo += [(a, b, src.display_names.get(a) or src.display_names.get(b)) for a, b in src.links]
+        if not todo:
+            return 0
+        merged, left, seen = 0, [], set()
+        for a, b, name in todo:
+            if (a, b) in seen:
+                continue
+            seen.add((a, b))
+            ra = con.execute("SELECT id, person_id, display_name FROM handles WHERE platform = ? AND handle = ?",
+                             (src.platform, a)).fetchone()
+            rb = con.execute("SELECT id, person_id, display_name FROM handles WHERE platform = ? AND handle = ?",
+                             (src.platform, b)).fetchone()
+            for r, h in ((ra, a), (rb, b)):
+                if r is None or not name:
+                    continue
+                if not r["display_name"]:
+                    con.execute("UPDATE handles SET display_name = ? WHERE id = ?", (name, r["id"]))
+                # a person still named after a bare number or id gets the contact's name
+                con.execute("UPDATE persons SET name = ? WHERE id = ? AND is_me = 0 AND name = ?",
+                            (name, r["person_id"], h))
+            if ra is None or rb is None:
+                left.append([a, b, name])
+                continue
+            if ra["person_id"] != rb["person_id"]:
+                self._merge(ra["person_id"], [rb["person_id"]], prefer_full_name=True)
+                merged += 1
+        pending[src.platform] = left
+        con.execute("INSERT INTO settings(key, value) VALUES ('pending_links', ?) ON CONFLICT(key) "
+                    "DO UPDATE SET value = excluded.value", (json.dumps(pending),))
+        return merged
 
     # ------------------------------------------------------------------ cross-source overlap
     @staticmethod
@@ -484,6 +526,13 @@ class Store:
     def merge_persons(self, target: int, others: Iterable[int], prefer_full_name: bool = False) -> int:
         """Fold `others` into `target`. The 'me' person always survives a merge it takes part in."""
         with self.lock:
+            target = self._merge(target, others, prefer_full_name)
+            self.refresh()
+            self.con.commit()
+            return target
+
+    def _merge(self, target: int, others: Iterable[int], prefer_full_name: bool = False) -> int:
+        if True:
             others = [o for o in others if o != target]
             t = self.con.execute("SELECT is_me, name FROM persons WHERE id = ?", (target,)).fetchone()
             if t is None:
@@ -503,8 +552,6 @@ class Store:
                 best = max(names, key=_name_quality)
                 if best != t["name"]:
                     self.con.execute("UPDATE persons SET name = ? WHERE id = ?", (best, target))
-            self.refresh()
-            self.con.commit()
             return target
 
     def assign_handle(self, handle_id: int, person_id: Optional[int]) -> int:
@@ -580,7 +627,7 @@ class Store:
         for pid, n in self.con.execute(
                 "SELECT h.person_id, COUNT(*) FROM messages m JOIN handles h ON h.id = m.handle_id "
                 "WHERE m.kind != 'system' GROUP BY 1"):
-            counts.setdefault(pid, n)
+            counts[pid] = max(counts.get(pid) or 0, n)
         ids = [p for p in people if counts.get(p, 0) > 0]
         norm = {p: {normalize_name(n) for n in people[p]["names"]} - {""} for p in ids}
         firsts = {}

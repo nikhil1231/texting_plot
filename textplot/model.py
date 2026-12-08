@@ -47,6 +47,7 @@ class ParsedSource:
     display_names: dict = field(default_factory=dict)   # handle -> human name
     warnings: list = field(default_factory=list)
     precise: bool = False      # second-accurate timestamps (a database, not a minute-level text export)
+    links: list = field(default_factory=list)  # (handle, handle) pairs known to be the same person
 
     def conv(self, key: str, title: Optional[str] = None) -> RawConversation:
         c = self.conversations.get(key)
