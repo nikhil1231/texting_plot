@@ -3,6 +3,7 @@ import os
 import sys
 import json
 import datetime
+import time
 
 data = {}
 
@@ -27,7 +28,8 @@ def parse_msg(row):
 
   timestamp = int(row[1])
 
-  date = str(datetime.datetime.fromtimestamp(timestamp))[:10].replace('-','')
+  # date = str(datetime.datetime.fromtimestamp(timestamp))[:10].replace('-','')
+  date = time.strftime('%Y%m%d',  time.gmtime(timestamp))
 
   name = names[name]
 
@@ -41,7 +43,7 @@ def parse_msg(row):
   data[name]['total'] += 1
 
 
-with open('data/skype_data.csv', 'rb') as file:
+with open('data/skype_data.csv', 'r', encoding='utf-8') as file:
   reader = csv.reader(file)
   for row in reader:
     parse_msg(row)

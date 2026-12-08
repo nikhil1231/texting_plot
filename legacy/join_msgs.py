@@ -27,7 +27,7 @@ def load_json_file(filename):
     # print(data)
 
 for f in os.listdir('./msgs'):
-  if '.json' in f:
+  if '.json' in f and 'total' not in f:
     load_json_file(f)
 
 

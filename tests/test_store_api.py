@@ -1,0 +1,225 @@
+import io
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+
+from textplot import stats
+from textplot.api import create_app
+from textplot.importers import Context, load_path
+from textplot.store import Store
+from textplot.util import LocalTime
+
+UTC = Context(lt=LocalTime("UTC"))
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path / "t.db")
+    s.set_setting("timezone", "UTC")
+    return s
+
+
+def ingest(store, path, **kw):
+    sources, _ = load_path(path, UTC, **kw)
+    return store.ingest_all(sources, str(path))
+
+
+def person_by_name(store, name):
+    r = store.con.execute("SELECT id FROM persons WHERE name = ?", (name,)).fetchone()
+    return r[0] if r else None
+
+
+def test_ingest_everything_links_alice(store, exports):
+    results = ingest(store, exports["root"])
+    assert all(r["owner"] for r in results), results
+    # every account owner became "me"
+    me_handles = {r[0] for r in store.con.execute(
+        "SELECT h.handle FROM handles h JOIN persons p ON p.id = h.person_id WHERE p.is_me = 1")}
+    assert {"Sam Owner", "Sam O", "sam.owner", "user111", "live:sam.owner", "(me)", "BBBB2222"} <= me_handles
+    # the me person took the owner's real name
+    assert store.con.execute("SELECT name FROM persons WHERE is_me = 1").fetchone()[0] == "Sam Owner"
+    # 'Alice Smith' / 'alice_smith' / live:alice.smith (display 'Alice Smith') auto-link into one person
+    alice = person_by_name(store, "Alice Smith")
+    plats = {r[0] for r in store.con.execute("SELECT platform FROM handles WHERE person_id = ?", (alice,))}
+    assert {"whatsapp", "messenger", "instagram", "snapchat", "telegram", "skype", "csv"} <= plats
+    d = stats.person_detail(store, alice)
+    assert d["messages"] > 15 and d["sent"] > 0 and d["received"] > 0
+    assert {p["platform"] for p in d["platforms"]} >= {"whatsapp", "messenger", "telegram"}
+    s = stats.summary(store)
+    assert s["unresolved_dms"]["conversations"] == 0
+    assert s["top_people"][0]["name"] == "Alice Smith"
+
+
+def test_reimport_is_deduplicated(store, exports):
+    first = ingest(store, exports["wa_android"])[0]
+    again = ingest(store, exports["wa_android"])[0]
+    assert first["messages"] == 8 and again["messages"] == 0 and again["duplicates"] == 8
+    assert again["source_id"] is None  # empty re-import leaves no source row
+    assert store.con.execute("SELECT COUNT(*) FROM sources").fetchone()[0] == 1
+
+
+def test_overlapping_export_adds_only_new(store, exports, tmp_path):
+    ingest(store, exports["wa_android"])
+    newer = tmp_path / "WhatsApp Chat with Alice Smith.txt"
+    newer.write_text(exports["wa_android"].read_text(encoding="utf-8") +
+                     "3/20/24, 8:00\u202fPM - Alice Smith: brand new\n", encoding="utf-8")
+    r = ingest(store, newer)[0]
+    assert r["messages"] == 1 and r["duplicates"] == 8
+
+
+def test_delete_source_cleans_up(store, exports):
+    r = ingest(store, exports["instagram"])[0]
+    store.delete_source(r["source_id"])
+    assert store.con.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
+    assert store.con.execute("SELECT COUNT(*) FROM conversations").fetchone()[0] == 0
+    assert store.con.execute("SELECT COUNT(*) FROM persons WHERE is_me = 0").fetchone()[0] == 0
+
+
+def test_merge_split_and_suggestions(store, exports):
+    ingest(store, exports["messenger"])
+    ingest(store, exports["wa_ios_zip"])
+    # 'Bob Jones' auto-linked across messenger + whatsapp
+    bob = person_by_name(store, "Bob Jones")
+    assert store.con.execute("SELECT COUNT(*) FROM handles WHERE person_id = ?", (bob,)).fetchone()[0] == 2
+    # split the whatsapp handle off, then it should come back as a suggestion
+    wa = store.con.execute("SELECT id FROM handles WHERE person_id = ? AND platform = 'whatsapp'", (bob,)).fetchone()[0]
+    new = store.assign_handle(wa, None)
+    assert new != bob
+    sugg = store.suggestions()
+    assert any({s["a"], s["b"]} == {bob, new} and s["reason"] == "identical name" for s in sugg)
+    store.dismiss_suggestion(bob, new)
+    assert not any({s["a"], s["b"]} == {bob, new} for s in store.suggestions())
+    target = store.merge_persons(new, [bob])
+    assert store.con.execute("SELECT COUNT(*) FROM handles WHERE person_id = ?", (target,)).fetchone()[0] == 2
+    assert store.con.execute("SELECT COUNT(*) FROM persons WHERE id = ?", (bob,)).fetchone()[0] == 0
+
+
+def test_merge_prefers_full_name(store, exports, tmp_path):
+    ingest(store, exports["messenger"])
+    p = tmp_path / "WhatsApp Chat with alice.txt"
+    p.write_text("01/03/2024, 10:00 - alice: hi\n01/03/2024, 10:01 - Sam Owner: hi\n", encoding="utf-8")
+    ingest(store, p)
+    short = person_by_name(store, "alice")
+    full = person_by_name(store, "Alice Smith")
+    assert short and full and short != full
+    t = store.merge_persons(short, [full], prefer_full_name=True)
+    assert store.con.execute("SELECT name FROM persons WHERE id = ?", (t,)).fetchone()[0] == "Alice Smith"
+
+
+def test_owner_unknown_then_set_me(store, tmp_path):
+    p = tmp_path / "WhatsApp Chat with Zed.txt"
+    p.write_text("01/03/2024, 10:00 - Zed: hi\n01/03/2024, 10:01 - Pat: yo\n", encoding="utf-8")
+    r = ingest(store, p)[0]
+    assert r["owner"] == "Pat"  # the participant who isn't the chat title
+    # and if it had been wrong, marking someone as me fixes attribution
+    zed = person_by_name(store, "Zed")
+    store.set_me(zed)
+    assert store.con.execute("SELECT COUNT(*) FROM messages WHERE is_me = 1").fetchone()[0] == 2
+
+
+def test_alias_map(store, exports):
+    ingest(store, exports["messenger"])
+    ingest(store, exports["snapchat"])
+    n = store.apply_alias_map({"alice_smith": "Alice S.", "Alice Smith": "Alice S."})
+    assert n >= 1
+    pid = person_by_name(store, "Alice S.")
+    assert store.con.execute("SELECT COUNT(DISTINCT platform) FROM handles WHERE person_id = ?", (pid,)).fetchone()[0] == 2
+
+
+def test_timezone_shifts_days(store, exports):
+    ingest(store, exports["wa_android"])
+    late = store.con.execute("SELECT day, hour FROM messages WHERE text = 'line one\nline two'").fetchone()
+    assert tuple(late) == ("2024-03-13", 23)
+    store.set_setting("timezone", "Asia/Tokyo")
+    store.recompute_local_fields()
+    late = store.con.execute("SELECT day, hour FROM messages WHERE text = 'line one\nline two'").fetchone()
+    assert tuple(late) == ("2024-03-14", 8)
+
+
+# ---------------------------------------------------------------------------- API
+
+@pytest.fixture
+def client(tmp_path):
+    app = create_app(str(tmp_path / "api.db"))
+    app.state.store.set_setting("timezone", "UTC")
+    return TestClient(app)
+
+
+def wait_job(client, jid):
+    for _ in range(200):
+        j = client.get(f"/api/jobs/{jid}").json()
+        if j["status"] != "running":
+            return j
+        import time
+        time.sleep(0.05)
+    raise AssertionError("job did not finish")
+
+
+def test_api_end_to_end(client, exports):
+    j = wait_job(client, client.post("/api/import/path", json={"path": str(exports["root"])}).json()["job"])
+    assert j["status"] == "done", j
+    assert len(j["results"]) == 10
+
+    s = client.get("/api/summary").json()
+    assert s["messages"] > 30 and s["people"] >= 3
+    alice = s["top_people"][0]
+    assert alice["name"] == "Alice Smith"
+
+    ts = client.get("/api/timeseries", params={"series": f"person:{alice['id']},all,platforms", "bucket": "week"})
+    assert ts.status_code == 400  # 'platforms' is only valid alone
+    ts = client.get("/api/timeseries", params={"series": f"person:{alice['id']},all", "bucket": "day",
+                                               "direction": "sent"}).json()
+    assert len(ts["series"]) == 2 and len(ts["buckets"]) == len(ts["series"][0]["values"])
+    assert ts["series"][1]["total"] >= ts["series"][0]["total"] > 0
+    plats = client.get("/api/timeseries", params={"series": "platforms", "bucket": "month"}).json()
+    assert {x["key"] for x in plats["series"]} >= {"platform:whatsapp", "platform:telegram"}
+
+    f = client.get("/api/timeseries", params={"series": "all", "bucket": "year", "platforms": "telegram"}).json()
+    assert f["series"][0]["total"] == 3  # service message excluded
+
+    assert len(client.get("/api/heatmap").json()["grid"]) == 7
+    assert client.get("/api/calendar", params={"series": f"person:{alice['id']}"}).json()["days"]
+    assert client.get("/api/ranking").json()["periods"]
+    d = client.get(f"/api/person/{alice['id']}").json()
+    assert d["person"]["name"] == "Alice Smith" and d["first_message"]
+    g = client.get("/api/entities").json()["groups"]
+    assert g and client.get(f"/api/group/{g[0]['id']}").json()["members"]
+
+    people = client.get("/api/people").json()
+    assert people[0]["is_me"] == 1
+    srcs = client.get("/api/sources").json()
+    assert len(srcs) == 10
+    assert client.delete(f"/api/sources/{srcs[0]['id']}").json()["ok"]
+    assert len(client.get("/api/sources").json()) == 9
+
+
+def test_api_upload_zip_and_folder(client, exports):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for p in exports["instagram"].rglob("*.json"):
+            z.write(p, "instagram-sam/" + p.relative_to(exports["instagram"]).as_posix())
+    r = client.post("/api/import/upload", files=[("files", ("export.zip", buf.getvalue(), "application/zip"))])
+    j = wait_job(client, r.json()["job"])
+    assert j["status"] == "done" and j["results"][0]["platform"] == "instagram"
+    # folder upload: relative paths with subdirectories, path traversal neutralised
+    files = [("files", ("snapchat/json/chat_history.json", exports["snapchat"].joinpath("json/chat_history.json").read_bytes(), "application/json")),
+             ("files", ("../../evil/chat_history.json", b"{}", "application/json"))]
+    j = wait_job(client, client.post("/api/import/upload", files=files).json()["job"])
+    assert j["status"] == "done" and j["results"][0]["platform"] == "snapchat"
+
+
+def test_api_identity_endpoints(client, exports):
+    wait_job(client, client.post("/api/import/path", json={"path": str(exports["messenger"])}).json()["job"])
+    wait_job(client, client.post("/api/import/path", json={"path": str(exports["wa_ios_zip"])}).json()["job"])
+    people = {p["name"]: p for p in client.get("/api/people").json()}
+    bob = people["Bob Jones"]
+    wa = [h for h in bob["handles"] if h["platform"] == "whatsapp"][0]
+    new = client.post(f"/api/handles/{wa['id']}/assign", json={"person_id": None}).json()["person_id"]
+    assert any({s["a"]["id"], s["b"]["id"]} == {bob["id"], new} for s in client.get("/api/people/suggestions").json())
+    assert client.post("/api/people/merge", json={"target": bob["id"], "others": [new]}).status_code == 200
+    assert client.patch(f"/api/people/{bob['id']}", json={"name": "Robert"}).status_code == 200
+    assert any(p["name"] == "Robert" for p in client.get("/api/people").json())
+    assert client.put("/api/settings", json={"timezone": "Not/AZone"}).status_code == 400
+    assert client.put("/api/settings", json={"timezone": "Europe/London", "my_names": ["Sam"]}).json()["my_names"] == ["Sam"]
+    assert client.post("/api/import/path", json={"path": "Z:/definitely/missing"}).status_code == 400

@@ -1,5 +1,15 @@
-data
-msgs
-.vscode
-__pycache__
-.pyc
+# personal exports and the database built from them
+data/
+msgs/
+textplot.db*
+legacy/outputs/
+
+# tooling
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.vscode/
+web/node_modules/
+web/dist/
+legacy/fb_names.json

@@ -1,5 +1,75 @@
-# texting_plot
-Messaging visualiser
+# textplot
 
-A tool that aggregates messaging data from the most popular messaging platforms and displays it in graph form, so you can see how your
-messaging habits change over time.
+See how your messaging habits change over time. textplot reads chat exports from most messaging
+platforms, merges them into one local SQLite database, links each person's accounts across
+platforms, and shows it all in a web UI.
+
+Nothing leaves your computer: the server listens on `127.0.0.1` and all data is in `textplot.db`.
+
+## Supported exports
+
+| Platform | What to import |
+|---|---|
+| **WhatsApp** | "Export chat" `.txt` or `.zip` (Android and iOS, any locale or date order, 12/24h) |
+| **Messenger** | Facebook "Download your information" (JSON), old and current `your_facebook_activity/` layouts, plus the 2024+ end-to-end-encrypted chat download |
+| **Instagram** | "Download your information" (JSON): current `your_instagram_activity/` layout, the 2020–23 layout, and the pre-2020 `messages.json` |
+| **Snapchat** | My Data export, `chat_history.json` / `snap_history.json` (2019 and 2022+ formats) |
+| **Telegram** | Telegram Desktop export, `result.json` (machine-readable JSON) |
+| **Skype** | Export `messages.json` / `.tar`, or an old desktop `main.db` |
+| **iMessage** | macOS `~/Library/Messages/chat.db` (copy it first) |
+| **BBM** | BlackBerry Messenger CSV chat history |
+| **CSV** | Any CSV with `timestamp, sender, conversation` columns (optional `text`, `platform`, `is_me`) |
+
+Point it at a single file, a folder or a `.zip`, and it detects what's inside. Re-importing a newer
+export only adds new messages, because messages are de-duplicated.
+
+## Running it
+
+Requirements: Python 3.10+ and Node 18+ (Node is only needed to build the UI).
+
+```powershell
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+cd web; npm install; npm run build; cd ..
+.venv\Scripts\python -m textplot serve
+```
+
+Then open http://127.0.0.1:8765 and drop your exports on the **Sources** page.
+
+Command-line import works too:
+
+```powershell
+.venv\Scripts\python -m textplot import data\messenger data\whatsapp "data\BBM copy" data\main.db
+.venv\Scripts\python -m textplot stats
+```
+
+## The UI
+
+- **Overview**: totals, activity stacked by platform, top people, a weekday × hour heatmap and a daily calendar.
+- **Timeline**: compare up to 8 people, groups or platforms by day, week, month or year. Includes Gaussian or moving-average smoothing, stacked and share-% views, sent/received split, log scale and a table view.
+- **People**: a page per person or group with sent vs received, median reply time, who starts conversations, longest streak, the first message, favourite words and emoji, and breakdowns by platform or member.
+- **Rankings**: your top-N people each year, as a bump chart and a leaderboard.
+- **Identities**: merge a person's handles across platforms. It offers merge suggestions, split/move for single handles, a "this is me" fix for chats where the owner is ambiguous, and a bulk JSON alias map.
+- **Sources**: drag-and-drop or path import, per-platform export instructions, and removal of an import.
+
+## How people are linked
+
+Each platform account (a "handle") belongs to a person. A new handle is linked to an existing person
+automatically only when the full names match exactly (e.g. `Ossian Keith` on Messenger and `ossian_keith`
+on Snapchat). Anything fuzzier, such as `Shami` vs `Shami De Zylva`, is listed as a suggestion for you to accept or dismiss.
+Charts about a person count the 1:1 chats with any of their handles.
+
+The account owner ("you") comes from the export when it says so (Skype, Telegram, Snapchat). Otherwise
+it's the participant common to every chat, or the name you've already been seen under on another
+platform. You can always correct it on the Identities page.
+
+## Development
+
+```powershell
+.venv\Scripts\python -m pytest tests          # parser, store and API tests on synthetic exports
+cd web; npm run dev                            # UI with hot reload on :5173 (proxies /api to :8765)
+```
+
+Layout: `textplot/importers/` (one parser per format, and detection in `__init__.py`), `textplot/store.py`
+(SQLite schema, de-duplication, identities), `textplot/stats.py` (aggregations), `textplot/api.py` (FastAPI),
+`web/` (React + ECharts). The original 2019–21 scripts are kept in `legacy/`.
