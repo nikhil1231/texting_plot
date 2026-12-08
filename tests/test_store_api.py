@@ -271,3 +271,45 @@ def test_whatsapp_backup_folder_links_in_one_go(store, wa_ios_db):
     assert len(pids) == 1
     # no suggestion left to make by hand for Dave
     assert not [s for s in store.suggestions() if s["a"] in pids or s["b"] in pids]
+
+
+def test_person_page_lists_shared_groups(store, wa_ios_db):
+    ingest(store, wa_ios_db["db"].parent)
+    pid = store.con.execute("SELECT person_id FROM handles WHERE handle = '+61400000003'").fetchone()[0]
+    d = stats.person_detail(store, pid)
+    assert d["messages"] == 0  # Carol has no 1:1 chat with us
+    assert [(g["title"], g["sent"]) for g in d["groups"]] == [("Group Fun", 1)]
+
+
+def test_hide_group_strangers(store, wa_ios_db):
+    ingest(store, wa_ios_db["db"].parent)
+    cid = store.con.execute("SELECT id FROM conversations WHERE title = 'Group Fun'").fetchone()[0]
+    names = {p["name"] for p in store.group_strangers(cid)}
+    assert "Alice Smith" not in names  # we have a 1:1 chat with Alice
+    assert {"Bob", "Carol"} <= names
+    assert len(store.group_strangers(cid, hide=True)) == len(names)
+    assert store.group_strangers(cid) == []
+    hidden = {r[0] for r in store.con.execute("SELECT name FROM persons WHERE hidden = 1")}
+    assert hidden == names
+    assert not [s for s in store.suggestions() if store.con.execute(
+        "SELECT hidden FROM persons WHERE id IN (?, ?) AND hidden = 1", (s["a"], s["b"])).fetchone()]
+    assert len(store.group_strangers(cid, hidden=True)) == len(names)
+    assert store.unhide_group_strangers(cid) == len(names)
+    assert {p["name"] for p in store.group_strangers(cid)} == names
+
+
+def test_move_only_handle_of_a_dm_partner(store, exports):
+    """Moving someone's only handle onto another person used to hit a foreign key error,
+    because their 1:1 chat still named them as its partner."""
+    ingest(store, exports["root"])
+    hid, pid = store.con.execute(
+        "SELECT h.id, h.person_id FROM handles h JOIN conversations c ON c.counterpart_id = h.person_id "
+        "WHERE c.is_group = 0 "
+        "AND (SELECT COUNT(*) FROM handles x WHERE x.person_id = h.person_id) = 1 LIMIT 1").fetchone()
+    target = store.con.execute("SELECT id FROM persons WHERE is_me = 0 AND id != ? LIMIT 1", (pid,)).fetchone()[0]
+    assert store.assign_handle(hid, target) == target
+    assert store.con.execute("SELECT 1 FROM persons WHERE id = ?", (pid,)).fetchone() is None
+    assert store.con.execute("SELECT counterpart_id FROM conversations WHERE counterpart_id = ?", (pid,)).fetchone() is None
+    import pytest
+    with pytest.raises(KeyError):
+        store.assign_handle(hid, 10 ** 9)

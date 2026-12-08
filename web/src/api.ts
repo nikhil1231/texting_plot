@@ -46,6 +46,7 @@ export interface Detail {
   handles?: Handle[]
   conversation?: { id: number; title: string; platform: string; is_group: number }
   members?: { id: number; name: string; is_me: number; messages: number }[]
+  groups?: { id: number; title: string; platform: string; group_messages: number; sent: number; first_ts: number | null; last_ts: number | null }[]
 }
 
 export interface Handle { id: number; platform: string; handle: string; display_name: string | null; person_id?: number; messages?: number }
@@ -109,6 +110,9 @@ export const api = {
   suggestions: () => req<Suggestion[]>('GET', '/api/people/suggestions'),
   dismiss: (a: number, b: number) => req('POST', '/api/people/suggestions/dismiss', { a, b }),
   merge: (target: number, others: number[], prefer_full_name = false) => req<{ id: number }>('POST', '/api/people/merge', { target, others, prefer_full_name }),
+  groupStrangers: (id: number) => req<{ visible: { id: number; name: string }[]; hidden: { id: number; name: string }[] }>('GET', `/api/group/${id}/strangers`),
+  unhideGroupStrangers: (id: number) => req<{ unhidden: number }>('POST', `/api/group/${id}/unhide-strangers`),
+  hideGroupStrangers: (id: number) => req<{ hidden: number }>('POST', `/api/group/${id}/hide-strangers`),
   patchPerson: (id: number, body: { name?: string; hidden?: boolean; is_me?: boolean }) => req('PATCH', `/api/people/${id}`, body),
   assignHandle: (hid: number, person_id: number | null) => req<{ person_id: number }>('POST', `/api/handles/${hid}/assign`, { person_id }),
   aliasMap: (mapping: Record<string, string>) => req<{ merged: number }>('POST', '/api/people/alias-map', { mapping }),

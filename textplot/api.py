@@ -253,6 +253,18 @@ def create_app(db_path: str = "textplot.db") -> FastAPI:
         except KeyError:
             raise HTTPException(404)
 
+    @app.get("/api/group/{cid}/strangers")
+    def group_strangers(cid: int):
+        return {"visible": store.group_strangers(cid), "hidden": store.group_strangers(cid, hidden=True)}
+
+    @app.post("/api/group/{cid}/hide-strangers")
+    def hide_group_strangers(cid: int):
+        return {"hidden": len(store.group_strangers(cid, hide=True))}
+
+    @app.post("/api/group/{cid}/unhide-strangers")
+    def unhide_group_strangers(cid: int):
+        return {"unhidden": store.unhide_group_strangers(cid)}
+
     @app.get("/api/group/{cid}")
     def group(cid: int, platforms: Optional[str] = None, start: Optional[str] = None, end: Optional[str] = None):
         try:

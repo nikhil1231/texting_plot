@@ -291,3 +291,4 @@ button.handle:hover { border-color: var(--line-2); background: var(--surface-3);
   .listpane { position: static; height: 300px; }
   .page { padding: 20px 16px 48px; }
 }
+.head-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }

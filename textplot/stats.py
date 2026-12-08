@@ -354,6 +354,29 @@ def person_detail(store: Store, pid: int, f: Optional[Filters] = None) -> dict:
     d["person"] = dict(p)
     d["handles"] = [dict(r) for r in store.con.execute(
         "SELECT id, platform, handle, display_name FROM handles WHERE person_id = ? ORDER BY platform", (pid,))]
+    # group chats they share with you, and how much they wrote in each
+    params = [pid]
+    where = f.sql(params)
+    by = {r[0]: r[1:] for r in store.con.execute(
+        f"SELECT c.id, COUNT(*), MIN(m.ts), MAX(m.ts) FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+        f"JOIN handles h ON h.id = m.handle_id WHERE h.person_id = ? AND c.is_group = 1 AND {where} GROUP BY c.id",
+        params)}
+    groups = []
+    for r in store.con.execute(
+            "SELECT DISTINCT c.id, c.title, c.platform, c.message_count FROM conversations c "
+            "JOIN members mb ON mb.conversation_id = c.id JOIN handles h ON h.id = mb.handle_id "
+            "WHERE h.person_id = ? AND c.is_group = 1", (pid,)):
+        n, first, last = by.pop(r[0], (0, None, None))
+        groups.append({"id": r[0], "title": r[1], "platform": r[2], "group_messages": r[3],
+                       "sent": n, "first_ts": first, "last_ts": last})
+    for cid, (n, first, last) in by.items():  # wrote there but not listed as a member
+        c = store.con.execute("SELECT title, platform, message_count FROM conversations WHERE id = ?", (cid,)).fetchone()
+        groups.append({"id": cid, "title": c[0], "platform": c[1], "group_messages": c[2],
+                       "sent": n, "first_ts": first, "last_ts": last})
+    if f.platforms:
+        groups = [g for g in groups if g["platform"] in f.platforms]
+    groups.sort(key=lambda g: (-g["sent"], -g["group_messages"]))
+    d["groups"] = groups
     return d
 
 

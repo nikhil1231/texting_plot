@@ -110,9 +110,12 @@ function DetailView({ kind, id }: { kind: 'person' | 'group'; id: number }) {
           </div>
         </div>
         {kind === 'person' && <a className="btn" href="#/identities">Edit identities</a>}
+        {kind === 'group' && <HideStrangers cid={id} />}
       </div>
       <FilterBar />
-      {x.messages === 0 ? <Empty>No messages in this range.</Empty> : <>
+      {x.messages === 0 ? (kind === 'person' && x.groups?.length
+        ? <Empty>No 1:1 chat with {themLabel} in this range. You share {x.groups.length} group {x.groups.length === 1 ? 'chat' : 'chats'}, below.</Empty>
+        : <Empty>No messages in this range.</Empty>) : <>
         <div className="stats">
           <Stat label="Messages" value={compact(x.messages)} sub={`${fmtDate(x.first_ts)} – ${fmtDate(x.last_ts)}`} />
           <Stat label="Active days" value={fmt(x.active_days)} sub={`longest streak ${x.streak.days} days`} />
@@ -163,7 +166,53 @@ function DetailView({ kind, id }: { kind: 'person' | 'group'; id: number }) {
           </Card>
         </div>
       </>}
+      {kind === 'person' && x.groups && x.groups.length > 0 && <GroupsCard d={x} name={themLabel} />}
     </div>
+  )
+}
+
+function HideStrangers({ cid }: { cid: number }) {
+  const { version, bump, toast } = useApp()
+  const s = useData(() => api.groupStrangers(cid), [cid, version])
+  if (!s.data) return null
+  const vis = s.data.visible, hid = s.data.hidden
+  const run = async (p: Promise<unknown>, msg: string) => {
+    try { await p; toast(msg); bump() } catch (e) { toast(String((e as Error).message), 'err') }
+  }
+  const hide = () => {
+    const names = vis.slice(0, 8).map(p => p.name).join(', ') + (vis.length > 8 ? ` and ${vis.length - 8} more` : '')
+    const msg = [`Hide ${vis.length} ${vis.length === 1 ? 'person' : 'people'} from this group you have no 1:1 chat with?`, names,
+      "They stay in this group's numbers but leave people lists, rankings and merge suggestions. " +
+      'You can undo it here.'].join('\n\n')
+    if (confirm(msg)) run(api.hideGroupStrangers(cid), `Hid ${vis.length} people`)
+  }
+  return (
+    <div className="head-actions">
+      {vis.length > 0
+        ? <button className="btn" onClick={hide} title="People in this group you have never chatted with 1:1">Hide {vis.length} people you don't know</button>
+        : <span className="muted small">{hid.length ? "Everyone you don't know here is hidden" : 'You have 1:1 chats with everyone here'}</span>}
+      {hid.length > 0 && <button className="btn ghost small" onClick={() => run(api.unhideGroupStrangers(cid), `Unhid ${hid.length} people`)}>Unhide {hid.length}</button>}
+    </div>
+  )
+}
+
+function GroupsCard({ d, name }: { d: Detail; name: string }) {
+  const g = d.groups ?? []
+  const total = g.reduce((a, x) => a + x.sent, 0)
+  return (
+    <Card title="In group chats" subtitle={`${fmt(total)} messages from ${name} across ${g.length} shared ${g.length === 1 ? 'group' : 'groups'}`} pad={false}>
+      <table className="table compact">
+        <thead><tr><th>Group</th><th className="num">From {name}</th><th className="num">Whole group</th><th>Active</th></tr></thead>
+        <tbody>{g.slice(0, 30).map(c => (
+          <tr key={c.id}>
+            <td><PlatformDot p={c.platform} /> <a href={'#/group/' + c.id}>{c.title}</a></td>
+            <td className="num">{fmt(c.sent)}</td>
+            <td className="num muted">{fmt(c.group_messages)}</td>
+            <td className="muted small">{c.first_ts ? `${fmtDate(c.first_ts, { year: 'numeric', month: 'short' })} – ${fmtDate(c.last_ts!, { year: 'numeric', month: 'short' })}` : '—'}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+    </Card>
   )
 }
 

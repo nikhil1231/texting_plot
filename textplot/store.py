@@ -462,7 +462,14 @@ class Store:
         con.execute("DELETE FROM conversations WHERE id NOT IN (SELECT DISTINCT conversation_id FROM messages)")
         con.execute("DELETE FROM handles WHERE id NOT IN (SELECT handle_id FROM members) "
                     "AND id NOT IN (SELECT handle_id FROM messages WHERE handle_id IS NOT NULL)")
-        con.execute("DELETE FROM persons WHERE is_me = 0 AND id NOT IN (SELECT person_id FROM handles)")
+        self._drop_empty_persons()
+
+    def _drop_empty_persons(self):
+        """Delete people left with no handles. Chats still naming them as the 1:1 partner are
+        cleared first (refresh() recomputes partners), or the foreign key blocks the delete."""
+        empty = "SELECT id FROM persons WHERE is_me = 0 AND id NOT IN (SELECT person_id FROM handles)"
+        self.con.execute(f"UPDATE conversations SET counterpart_id = NULL WHERE counterpart_id IN ({empty})")
+        self.con.execute(f"DELETE FROM persons WHERE id IN ({empty})")
 
     # ------------------------------------------------------------------ derived data
     def refresh(self) -> None:
@@ -563,13 +570,39 @@ class Store:
             if person_id is None:
                 person_id = self.con.execute("INSERT INTO persons(name) VALUES (?)",
                                              (h["display_name"] or h["handle"],)).lastrowid
-            old = h["person_id"]
+            elif not self.con.execute("SELECT 1 FROM persons WHERE id = ?", (person_id,)).fetchone():
+                raise KeyError(person_id)
             self.con.execute("UPDATE handles SET person_id = ? WHERE id = ?", (person_id, handle_id))
-            self.con.execute("DELETE FROM persons WHERE id = ? AND is_me = 0 AND id NOT IN "
-                             "(SELECT person_id FROM handles)", (old,))
+            self._drop_empty_persons()
             self.refresh()
             self.con.commit()
             return person_id
+
+    def group_strangers(self, cid: int, hide: bool = False, hidden: bool = False) -> list:
+        """People in a group chat you have no 1:1 chat with on any platform: the friends of friends
+        that big groups bring in. With hide=True they are hidden from charts, people lists and
+        merge suggestions (undo per person in Identities). hidden=True lists the ones already hidden."""
+        with self.lock:
+            rows = self.con.execute(
+                f"SELECT p.id, p.name FROM persons p WHERE p.is_me = 0 AND p.hidden = {1 if hidden else 0} AND p.id IN ("
+                "  SELECT h.person_id FROM members mb JOIN handles h ON h.id = mb.handle_id WHERE mb.conversation_id = ?"
+                "  UNION SELECT h.person_id FROM messages m JOIN handles h ON h.id = m.handle_id WHERE m.conversation_id = ?)"
+                " AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.counterpart_id = p.id AND c.message_count > 0)"
+                " ORDER BY p.name", (cid, cid)).fetchall()
+            out = [{"id": r[0], "name": r[1]} for r in rows]
+            if hidden:
+                return out
+            if hide and out:
+                self.con.executemany("UPDATE persons SET hidden = 1 WHERE id = ?", [(r["id"],) for r in out])
+                self.con.commit()
+            return out
+
+    def unhide_group_strangers(self, cid: int) -> int:
+        with self.lock:
+            ids = [p["id"] for p in self.group_strangers(cid, hidden=True)]
+            self.con.executemany("UPDATE persons SET hidden = 0 WHERE id = ?", [(i,) for i in ids])
+            self.con.commit()
+            return len(ids)
 
     def update_person(self, pid: int, name: Optional[str] = None, hidden: Optional[bool] = None) -> None:
         with self.lock:
