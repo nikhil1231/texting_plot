@@ -135,3 +135,18 @@ def test_everything_at_once(exports):
     assert plats == {"whatsapp": 1, "messenger": 2, "instagram": 1, "snapchat": 1, "telegram": 1,
                      "skype": 1, "imessage": 1, "bbm": 1, "csv": 1}
     assert detected["whatsapp"] == 2
+
+
+def test_whatsapp_ios_db(wa_ios_db):
+    s = one(wa_ios_db["dir"])  # found by sniffing the extensionless file
+    assert s.platform == "whatsapp" and s.precise and s.owner == "(me)"
+    assert set(s.conversations) == {"jid:61400000001@s.whatsapp.net", "jid:120363000000@g.us"}
+    assert s.conversations["jid:120363000000@g.us"].is_group is True
+    assert kinds(s) == {"text": 13, "media": 1, "system": 1}
+    group = [m for m in s.messages if m.conversation == "jid:120363000000@g.us" and m.kind == "text"]
+    # the @lid member folded onto Alice's phone number; Bob named by his push name
+    assert [m.sender for m in group] == ["+61400000001", "+61400000002", "(me)"]
+    assert s.display_names["+61400000001"] == "Alice Smith"
+    assert s.display_names["+61400000002"] == "Bob"
+    first = min(s.messages, key=lambda m: m.ts)
+    assert first.ts == T0

@@ -30,7 +30,9 @@ mimetypes.add_type("image/svg+xml", ".svg")
 WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 
 PLATFORM_HELP = {
-    "whatsapp": "In a chat: ⋮ → More → Export chat → Without media. Drop the .txt or .zip here.",
+    "whatsapp": "Every chat at once: make an unencrypted iPhone backup (Apple Devices / Finder) and drop "
+                "ChatStorage.sqlite, the backup file 7c7fba66680ef796b916b067077cc246adacf01d, or the whole "
+                "backup folder path. One chat: ⋮ → More → Export chat → Without media, then drop the .txt or .zip.",
     "messenger": "Facebook → Settings → Download your information → Messages, format JSON. "
                  "Drop the .zip (or the extracted folder path). End-to-end-encrypted chats: "
                  "Messenger → Settings → Privacy → End-to-end encrypted chats → Message storage → Download.",

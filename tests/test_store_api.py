@@ -223,3 +223,28 @@ def test_api_identity_endpoints(client, exports):
     assert client.put("/api/settings", json={"timezone": "Not/AZone"}).status_code == 400
     assert client.put("/api/settings", json={"timezone": "Europe/London", "my_names": ["Sam"]}).json()["my_names"] == ["Sam"]
     assert client.post("/api/import/path", json={"path": "Z:/definitely/missing"}).status_code == 400
+
+
+def test_whatsapp_db_replaces_txt_export(store, wa_ios_db):
+    r1 = ingest(store, wa_ios_db["txt"])[0]
+    assert r1["messages"] == 13
+    alice = person_by_name(store, "Alice Smith")
+    store.update_person(alice, name="Alice S.")  # an edit the user made that must survive
+
+    r2 = ingest(store, wa_ios_db["dir"])[0]
+    assert r2["replaced"] == 11  # the overlapping span of the export
+    convs = store.con.execute("SELECT id, title FROM conversations WHERE platform = 'whatsapp' "
+                              "AND is_group = 0").fetchall()
+    assert len(convs) == 1
+    n = store.con.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ?", (convs[0][0],)).fetchone()[0]
+    assert n == 2 + 11  # the export's older messages + the database's
+    # Alice's new phone-number handle joined the person she already was
+    pid = store.con.execute("SELECT person_id FROM handles WHERE handle = '+61400000001'").fetchone()[0]
+    assert pid == alice
+    assert store.con.execute("SELECT name FROM persons WHERE id = ?", (alice,)).fetchone()[0] == "Alice S."
+
+    # importing the export again after the database adds nothing
+    r3 = ingest(store, wa_ios_db["txt"])[0]
+    assert r3["messages"] == 2 or r3["source_id"] is None
+    n2 = store.con.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ?", (convs[0][0],)).fetchone()[0]
+    assert n2 == n

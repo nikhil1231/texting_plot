@@ -165,3 +165,117 @@ def _single_chat_names(src: ParsedSource):
             only = next(iter(c.participants))
             if normalize_name(only) != normalize_name(c.title):
                 c.participants.add(c.title)
+
+
+# --------------------------------------------------------------------------- iPhone database (ChatStorage.sqlite)
+
+APPLE_EPOCH = 978307200
+IOS_KIND = {0: "text", 7: "link", 1: "media", 2: "media", 3: "media", 4: "media", 5: "media", 8: "media",
+            11: "media", 13: "media", 46: "media", 15: "sticker", 14: "deleted", 59: "call", 66: "call",
+            6: "system", 10: "system"}
+IOS_TABLES = {"zwamessage", "zwachatsession"}
+IOS_OWNER = "(me)"
+
+
+def _jid_handle(jid: str) -> str:
+    """'447700900123@s.whatsapp.net' -> '+447700900123'; '1234@lid' -> 'lid:1234'."""
+    user, _, domain = (jid or "").partition("@")
+    if domain == "s.whatsapp.net":
+        return "+" + user
+    if domain == "lid":
+        return "lid:" + user
+    return jid
+
+
+def parse_ios_db(path) -> ParsedSource:
+    """WhatsApp's own iPhone database, from an iPhone backup (file id 7c7fba66680ef796b916b067077cc246adacf01d)."""
+    import sqlite3
+    src = ParsedSource("whatsapp", "WhatsApp (iPhone database)")
+    src.owner = IOS_OWNER
+    src.precise = True
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(ZWAMESSAGE)")}
+        push = {}
+        try:
+            push = {jid: n for jid, n in con.execute("SELECT ZJID, ZPUSHNAME FROM ZWAPROFILEPUSHNAME") if n}
+        except sqlite3.Error:
+            pass
+
+        sessions = {}
+        for pk, jid, name, stype in con.execute(
+                "SELECT Z_PK, ZCONTACTJID, ZPARTNERNAME, ZSESSIONTYPE FROM ZWACHATSESSION"):
+            if not jid or stype in (2, 3) or jid.endswith(("@broadcast", "@newsletter")) or jid == "status@broadcast":
+                continue  # status updates, broadcast lists, channels
+            sessions[pk] = (jid, name or push.get(jid) or _jid_handle(jid), jid.endswith("@g.us"))
+
+        members = {}
+        member_names = {}
+        try:
+            for pk, jid, cname, fname in con.execute(
+                    "SELECT Z_PK, ZMEMBERJID, ZCONTACTNAME, ZFIRSTNAME FROM ZWAGROUPMEMBER"):
+                if jid:
+                    members[pk] = jid
+                    member_names.setdefault(jid, cname or fname or push.get(jid))
+        except sqlite3.Error:
+            pass
+
+        # A person can appear by phone number in one chat and by private id (@lid) in another.
+        # Contact names come from the phone's address book, so fold an @lid onto the phone
+        # number that carries exactly the same name.
+        names = {}
+        for jid, name, is_group in sessions.values():
+            if not is_group:
+                names.setdefault(jid, name)
+        for jid, name in member_names.items():
+            names.setdefault(jid, name)
+        by_name: dict = {}
+        for jid, name in names.items():
+            if jid.endswith("@s.whatsapp.net") and name:
+                by_name.setdefault(normalize_name(name), set()).add(jid)
+        alias = {}
+        for jid, name in names.items():
+            if jid.endswith("@lid") and name:
+                cands = by_name.get(normalize_name(name), set())
+                if len(cands) == 1:
+                    alias[jid] = next(iter(cands))
+
+        def handle(jid):
+            jid = alias.get(jid, jid)
+            h = _jid_handle(jid)
+            n = names.get(jid) or push.get(jid)
+            if n and n != h:
+                src.display_names.setdefault(h, n)
+            return h
+
+        for pk, (jid, name, is_group) in sessions.items():
+            key = "jid:" + jid
+            conv = src.conv(key, name)
+            conv.is_group = is_group
+            if not is_group:
+                conv.participants.add(handle(jid))
+
+        pushcol = "m.ZPUSHNAME" if "ZPUSHNAME" in cols else "NULL"
+        for sess, from_me, member, mtype, text, date, pname in con.execute(
+                f"SELECT m.ZCHATSESSION, m.ZISFROMME, m.ZGROUPMEMBER, m.ZMESSAGETYPE, m.ZTEXT, m.ZMESSAGEDATE, "
+                f"{pushcol} FROM ZWAMESSAGE m ORDER BY m.ZMESSAGEDATE"):
+            if sess not in sessions or date is None:
+                continue
+            jid, _, is_group = sessions[sess]
+            kind = IOS_KIND.get(mtype, "text" if text else "system")
+            if from_me:
+                sender = IOS_OWNER
+            elif not is_group:
+                sender = handle(jid)
+            elif member in members:
+                sender = handle(members[member])
+            else:
+                sender = None
+            if kind == "system":
+                sender = None
+            src.add("jid:" + jid, sender, date + APPLE_EPOCH, text if kind in ("text", "link") else None, kind)
+    finally:
+        con.close()
+    for c in src.conversations.values():
+        c.participants.add(IOS_OWNER)
+    return src

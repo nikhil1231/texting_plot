@@ -227,6 +227,7 @@ class Store:
                 (src.platform, src.label, origin, owner, time.time())).lastrowid
             hcache: dict = {}
             conv_ids = {}
+            remap, skip_ranges, relink, replaced = self._reconcile_overlaps(src)
             if owner:
                 me_name = src.display_names.get(owner) or owner
                 cur = con.execute("SELECT name FROM persons WHERE is_me = 1").fetchone()[0]
@@ -234,6 +235,7 @@ class Store:
                     if me_name and not me_name.startswith("(") and _name_quality(me_name)[0]:
                         con.execute("UPDATE persons SET name = ? WHERE is_me = 1", (me_name,))
             for key, c in src.conversations.items():
+                key = remap.get(key, key)
                 r = con.execute("SELECT id FROM conversations WHERE platform = ? AND external_key = ?",
                                 (src.platform, key)).fetchone()
                 is_group = 1 if (c.is_group if c.is_group is not None else len(c.participants) > 2) else 0
@@ -250,16 +252,24 @@ class Store:
                     hid = self._handle_id(src.platform, p, src.display_names.get(p), owner, hcache)
                     con.execute("INSERT OR IGNORE INTO members VALUES (?, ?)", (cid, hid))
 
+            self._relink_handles(relink, conv_ids, hcache)
+
             seen = defaultdict(int)
             rows = []
+            skipped = 0
             for m in src.messages:
-                cid = conv_ids.get(m.conversation)
+                ckey = remap.get(m.conversation, m.conversation)
+                rng = skip_ranges.get(ckey)
+                if rng and rng[0] <= m.ts <= rng[1]:
+                    skipped += 1
+                    continue
+                cid = conv_ids.get(ckey)
                 if cid is None:
-                    cid = conv_ids[m.conversation] = con.execute(
+                    cid = conv_ids[ckey] = con.execute(
                         "INSERT OR IGNORE INTO conversations(platform, external_key, title) VALUES (?,?,?)",
-                        (src.platform, m.conversation, m.conversation)).lastrowid or con.execute(
+                        (src.platform, ckey, ckey)).lastrowid or con.execute(
                         "SELECT id FROM conversations WHERE platform=? AND external_key=?",
-                        (src.platform, m.conversation)).fetchone()[0]
+                        (src.platform, ckey)).fetchone()[0]
                 hid = (self._handle_id(src.platform, m.sender, src.display_names.get(m.sender), owner, hcache)
                        if m.sender else None)
                 ts = round(m.ts, 3)
@@ -275,16 +285,127 @@ class Store:
                 "INSERT OR IGNORE INTO messages(source_id, conversation_id, handle_id, ts, day, hour, dow, kind,"
                 " length, text, fp) VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
             inserted = con.total_changes - before
+            dups = len(rows) - inserted + skipped
             con.execute("UPDATE sources SET message_count = ?, duplicate_count = ?, conversation_count = ? "
-                        "WHERE id = ?", (inserted, len(rows) - inserted, len(conv_ids), sid))
+                        "WHERE id = ?", (inserted, dups, len(conv_ids), sid))
+            if replaced:
+                # Older sources lost messages to this one: fix their counts, drop emptied ones.
+                con.execute("UPDATE sources SET message_count = (SELECT COUNT(*) FROM messages m "
+                            "WHERE m.source_id = sources.id) WHERE id != ?", (sid,))
+                con.execute("DELETE FROM sources WHERE id != ? AND message_count = 0 AND platform = ?",
+                            (sid, src.platform))
+                self._gc()
             if inserted == 0:
                 con.execute("DELETE FROM sources WHERE id = ?", (sid,))
                 sid = None
             self.refresh()
             con.commit()
             return {"source_id": sid, "platform": src.platform, "label": src.label, "owner": owner,
-                    "messages": inserted, "duplicates": len(rows) - inserted,
+                    "messages": inserted, "duplicates": dups, "replaced": replaced,
                     "conversations": len(conv_ids), "warnings": src.warnings}
+
+    # ------------------------------------------------------------------ cross-source overlap
+    @staticmethod
+    def _sig(ts: float, text: Optional[str]):
+        return int(ts // 60), (text or "").strip()[:40]
+
+    def _reconcile_overlaps(self, src: ParsedSource):
+        """Spot chats already stored under a different key (e.g. a WhatsApp .txt export, later
+        imported again from the phone's database) by matching minute+text signatures.
+
+        A precise source (a phone database) replaces the overlapping time span of an imprecise
+        one; an imprecise source is folded into the existing chat, skipping the span it covers.
+        Returns (key remap, skip ranges by key, handles to relink, number of replaced messages).
+        """
+        remap, skip, relink, replaced = {}, {}, {}, 0
+        if src.platform != "whatsapp":
+            return remap, skip, relink, replaced
+        con = self.con
+        inc = defaultdict(set)
+        span: dict = {}
+        for m in src.messages:
+            if m.kind == "text" and m.text and m.text.strip():
+                inc[m.conversation].add(self._sig(m.ts, m.text))
+            lo, hi = span.get(m.conversation, (m.ts, m.ts))
+            span[m.conversation] = (min(lo, m.ts), max(hi, m.ts))
+        if not inc:
+            return remap, skip, relink, replaced
+        index = defaultdict(set)
+        sizes = defaultdict(int)
+        keys = {}
+        for r in con.execute("SELECT c.id, c.external_key, m.ts, m.text FROM messages m "
+                             "JOIN conversations c ON c.id = m.conversation_id "
+                             "WHERE c.platform = ? AND m.kind = 'text'", (src.platform,)):
+            if r[1] in src.conversations:
+                continue  # same key: ordinary fingerprint de-duplication handles it
+            sg = self._sig(r[2], r[3])
+            if r[0] not in index[sg]:
+                index[sg].add(r[0])
+                sizes[r[0]] += 1
+            keys[r[0]] = r[1]
+        if not keys:
+            return remap, skip, relink, replaced
+        taken = set()
+        for key, sigs in sorted(inc.items(), key=lambda kv: -len(kv[1])):
+            hits = defaultdict(int)
+            for sg in sigs:
+                for cid in index.get(sg, ()):
+                    hits[cid] += 1
+            best = max((c for c in hits if c not in taken), key=lambda c: hits[c], default=None)
+            if best is None:
+                continue
+            shared = hits[best]
+            if shared < 5 or shared < 0.6 * min(len(sigs), sizes[best]):
+                continue
+            taken.add(best)
+            old_precise = keys[best].startswith("jid:")
+            if src.precise and not old_precise:
+                lo, hi = span[key]
+                old = [dict(r) for r in con.execute(
+                    "SELECT DISTINCT h.id, h.handle, h.display_name, h.person_id, p.name, p.is_me "
+                    "FROM handles h JOIN persons p ON p.id = h.person_id WHERE h.id IN "
+                    "(SELECT handle_id FROM members WHERE conversation_id = ? UNION "
+                    " SELECT handle_id FROM messages WHERE conversation_id = ?)", (best, best))]
+                replaced += con.execute("DELETE FROM messages WHERE conversation_id = ? AND ts BETWEEN ? AND ?",
+                                        (best, lo - 60, hi + 60)).rowcount
+                con.execute("DELETE FROM members WHERE conversation_id = ?", (best,))
+                con.execute("UPDATE conversations SET external_key = ? WHERE id = ?", (key, best))
+                relink[key] = old
+            else:
+                remap[key] = keys[best]
+                lo, hi = con.execute("SELECT MIN(ts), MAX(ts) FROM messages WHERE conversation_id = ?",
+                                     (best,)).fetchone()
+                skip[keys[best]] = (lo - 60, hi + 60)
+        return remap, skip, relink, replaced
+
+    def _relink_handles(self, relink: dict, conv_ids: dict, hcache: dict) -> None:
+        """Point the new handles of a replaced chat at the people the old handles belonged to,
+        so merges and renames made earlier survive the switch to the better source."""
+        con = self.con
+        for key, old in relink.items():
+            cid = conv_ids.get(key)
+            if cid is None:
+                continue
+            new = [dict(r) for r in con.execute(
+                "SELECT h.id, h.handle, h.display_name, h.person_id, p.is_me FROM members mb "
+                "JOIN handles h ON h.id = mb.handle_id JOIN persons p ON p.id = h.person_id "
+                "WHERE mb.conversation_id = ?", (cid,))]
+            old_o = [o for o in old if not o["is_me"]]
+            new_o = [n for n in new if not n["is_me"]]
+            used = set()
+            for o in old_o:
+                names = {normalize_name(x) for x in (o["handle"], o["display_name"], o["name"]) if x}
+                names.discard("")
+                match = [n for n in new_o if n["id"] not in used and names & {
+                    normalize_name(x) for x in (n["handle"], n["display_name"]) if x}]
+                if not match and len(old_o) == 1 and len(new_o) == 1:
+                    match = new_o  # a 1:1 chat: the one other person is the same person
+                if match:
+                    n = match[0]
+                    used.add(n["id"])
+                    if n["person_id"] != o["person_id"]:
+                        con.execute("UPDATE handles SET person_id = ? WHERE id = ?", (o["person_id"], n["id"]))
+            hcache.pop("_idx", None)
 
     def delete_source(self, sid: int) -> None:
         with self.lock:

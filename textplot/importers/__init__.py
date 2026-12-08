@@ -185,9 +185,12 @@ def classify(files: list[InputFile], platform_hint: Optional[str] = None) -> dic
                 groups["bbm"].append(f)
             elif others.csv_header_ok(first):
                 groups["csv"].append(f)
-        elif low.endswith((".db", ".sqlite", ".sqlite3")) or low == "chat.db":
+        elif low.endswith((".db", ".sqlite", ".sqlite3")) or "." not in low:
+            # extensionless files are how iPhone backups store everything (named by SHA-1)
             tables = _sqlite_tables(f.path)
-            if {"messages", "conversations", "accounts"} <= tables:
+            if whatsapp.IOS_TABLES <= tables:
+                groups["whatsapp-ios-db"].append(f)
+            elif {"messages", "conversations", "accounts"} <= tables:
                 groups["skype-db"].append(f)
             elif {"message", "handle", "chat"} <= tables:
                 groups["imessage"].append(f)
@@ -210,6 +213,8 @@ def parse_groups(groups: dict, ctx: Context) -> list[ParsedSource]:
             out.append(meta.parse_instagram_legacy(files))
         elif kind == "whatsapp":
             out.extend(whatsapp.parse(files, ctx))
+        elif kind == "whatsapp-ios-db":
+            out.extend(whatsapp.parse_ios_db(f.path) for f in files)
         elif kind == "snapchat":
             out.extend(others.parse_snapchat(files, ctx))
         elif kind == "skype-db":

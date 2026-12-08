@@ -191,3 +191,62 @@ def exports(tmp_path) -> dict:
                        "2024-03-06T12:00:00Z,Sam Owner,Alice Smith,csv reply,1\n")
     out["root"] = root
     return out
+
+
+APPLE_EPOCH = 978307200
+
+
+@pytest.fixture
+def wa_ios_db(tmp_path) -> dict:
+    """A small WhatsApp iPhone ChatStorage.sqlite (hashed, extensionless name as in an iPhone
+    backup) plus a .txt export of the Alice chat that overlaps part of it."""
+    d = tmp_path / "backup" / "7c"
+    d.mkdir(parents=True)
+    db = d / "7c7fba66680ef796b916b067077cc246adacf01d"
+    con = sqlite3.connect(db)
+    con.executescript("""
+        CREATE TABLE ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY, ZCONTACTJID TEXT, ZPARTNERNAME TEXT, ZSESSIONTYPE INTEGER);
+        CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZMEMBERJID TEXT, ZCONTACTNAME TEXT, ZFIRSTNAME TEXT);
+        CREATE TABLE ZWAPROFILEPUSHNAME (Z_PK INTEGER PRIMARY KEY, ZJID TEXT, ZPUSHNAME TEXT);
+        CREATE TABLE ZWAMESSAGE (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZISFROMME INTEGER,
+            ZGROUPMEMBER INTEGER, ZMESSAGETYPE INTEGER, ZTEXT TEXT, ZMESSAGEDATE REAL, ZPUSHNAME TEXT);
+    """)
+    con.executemany("INSERT INTO ZWACHATSESSION VALUES (?,?,?,?)", [
+        (1, "61400000001@s.whatsapp.net", "Alice Smith", 0),
+        (2, "120363000000@g.us", "Group Fun", 1),
+        (3, "status@broadcast", None, 3),
+    ])
+    con.executemany("INSERT INTO ZWAGROUPMEMBER VALUES (?,?,?,?)", [
+        (1, "99999@lid", "Alice Smith", "Alice"),          # same person as the phone number above
+        (2, "61400000002@s.whatsapp.net", None, "Bob"),
+    ])
+    con.execute("INSERT INTO ZWAPROFILEPUSHNAME VALUES (1, '61400000002@s.whatsapp.net', 'Bobby')")
+    t = T0 - APPLE_EPOCH
+    msgs = []
+    # Alice 1:1: ten text messages one minute apart, plus a photo
+    for i in range(10):
+        msgs.append((1, i % 2, None, 0, f"alice msg {i}", t + 60 * i))
+    msgs.append((1, 0, None, 1, None, t + 60 * 10))
+    # group: alice via @lid, bob, me, and a system notice
+    msgs += [(2, 0, 1, 0, "hi group", t + 3600), (2, 0, 2, 0, "yo", t + 3660),
+             (2, 1, None, 0, "hello both", t + 3720), (2, 0, None, 6, None, t + 3000)]
+    # status update: skipped
+    msgs.append((3, 1, None, 0, "my status", t))
+    con.executemany("INSERT INTO ZWAMESSAGE(ZCHATSESSION, ZISFROMME, ZGROUPMEMBER, ZMESSAGETYPE, ZTEXT, "
+                    "ZMESSAGEDATE) VALUES (?,?,?,?,?,?)", msgs)
+    con.commit()
+    con.close()
+
+    # The same Alice chat as a .txt export (minute precision), plus one older message
+    # that only the export has.
+    from datetime import datetime, timezone
+    def stamp(ts):
+        return datetime.fromtimestamp(ts, timezone.utc).strftime("%d/%m/%Y, %H:%M")
+    lines = [f"{stamp(T0 - 86400)} - Alice Smith: from before the phone",
+             f"{stamp(T0 - 86400 + 60)} - Sam Owner: yes, old"]
+    for i in range(10):
+        who = "Sam Owner" if i % 2 else "Alice Smith"
+        lines.append(f"{stamp(T0 + 60 * i)} - {who}: alice msg {i}")
+    lines.append(f"{stamp(T0 + 600)} - Alice Smith: <Media omitted>")
+    txt = write(tmp_path / "txt" / "WhatsApp Chat with Alice Smith.txt", "\n".join(lines) + "\n")
+    return {"db": db, "dir": tmp_path / "backup", "txt": txt}

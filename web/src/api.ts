@@ -63,7 +63,7 @@ export interface SourceRow {
 export interface Job {
   id: string; label: string; status: 'running' | 'done' | 'error'; error: string | null
   detected: Record<string, number>
-  results: { source_id: number | null; platform: string; label: string; owner: string | null; messages: number; duplicates: number; conversations: number }[]
+  results: { source_id: number | null; platform: string; label: string; owner: string | null; messages: number; duplicates: number; replaced?: number; conversations: number }[]
 }
 export interface Ranking { periods: string[]; ranks: Record<string, { id: number; messages: number; rank: number }[]>; people: { id: number; name: string }[] }
 export interface Unresolved { id: number; title: string; platform: string; message_count: number; members: { id: number; name: string; handle: string }[] }
