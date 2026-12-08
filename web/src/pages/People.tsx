@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, Detail } from '../api'
 import { Card, Chart, Empty, ErrorBox, FilterBar, Loading, PlatformBadge, PlatformDot, Segmented, Stat, busiestYear, calendarOption, punchcardOption, useApp, useData, useYears } from '../components'
+import { MergeWith } from '../MergeWith'
 import { PLATFORM_NAME, TOKENS, axisStyle, baseOption, compact, fmt, fmtDate, fmtMinutes, platformColor } from '../theme'
 
 export default function People({ kind, id }: { kind: 'person' | 'group'; id: number | null }) {
@@ -50,7 +51,7 @@ export default function People({ kind, id }: { kind: 'person' | 'group'; id: num
 }
 
 function DetailView({ kind, id }: { kind: 'person' | 'group'; id: number }) {
-  const { filters, version, mode } = useApp()
+  const { filters, version, mode, go } = useApp()
   const t = TOKENS[mode]
   const spec = (kind === 'person' ? 'person:' : 'conv:') + id
   const [bucket, setBucket] = useState<'week' | 'month'>('month')
@@ -109,7 +110,12 @@ function DetailView({ kind, id }: { kind: 'person' | 'group'; id: number }) {
             {x.handles && <span className="muted small">{x.handles.map(h => h.handle).join(' · ')}</span>}
           </div>
         </div>
-        {kind === 'person' && <a className="btn" href="#/identities">Edit identities</a>}
+        {kind === 'person' && x.person && !x.person.is_me && (
+          <div className="head-actions">
+            <MergeWith person={x.person} className="btn" onMerged={nid => { if (nid !== id) go('people/' + nid) }} />
+            <a className="btn" href="#/identities">Edit identities</a>
+          </div>
+        )}
         {kind === 'group' && <HideStrangers cid={id} />}
       </div>
       <FilterBar />

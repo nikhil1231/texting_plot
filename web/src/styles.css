@@ -292,3 +292,12 @@ button.handle:hover { border-color: var(--line-2); background: var(--surface-3);
   .page { padding: 20px 16px 48px; }
 }
 .head-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+
+.menu-right { left: auto; right: 0; }
+.merge-menu { width: 300px; text-align: left; white-space: normal; }
+.merge-menu button { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.merge-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.merge-meta { display: inline-flex; gap: 4px; align-items: center; flex-shrink: 0; }
+.pad-s { padding: 6px 8px; }
+.people-table tr .row-actions > .handle-wrap:focus-within { opacity: 1; }
+.sugg-more { display: flex; gap: 16px; align-items: center; padding-top: 10px; flex-wrap: wrap; }

@@ -91,6 +91,23 @@ def _name_quality(name: str):
     return (words > 1, any(c.isupper() for c in n), not any(c.isdigit() for c in n), words, len(n))
 
 
+def _is_number_like(s: str) -> bool:
+    """Phone numbers, WhatsApp private ids and BBM PINs are not names."""
+    t = s.strip()
+    return t.startswith(("+", "lid:")) or sum(c.isdigit() for c in t) > len(t) / 2
+
+
+def _name_words(s: str) -> tuple:
+    """'Ossian  Keith' -> ('ossian', 'keith'); 'ossian_keith' -> ('ossian', 'keith')."""
+    import re
+    return tuple(w for w in (normalize_name(x) for x in re.split(r"[\s._\-]+", s or "")) if w)
+
+
+def _word_prefix(short: tuple, long: tuple) -> bool:
+    """('ossian',) is a word-prefix of ('ossian', 'keith'); ('shami',) is not of ('shamil', ...)."""
+    return 0 < len(short) < len(long) and len(short[0]) >= 3 and long[:len(short)] == short
+
+
 class Store:
     def __init__(self, path: str | Path = "textplot.db"):
         self.path = str(path)
@@ -578,6 +595,35 @@ class Store:
             self.con.commit()
             return person_id
 
+    def message_counts(self) -> tuple:
+        """Two numbers that never overlap, per handle and per person:
+        'dm' = every message in their 1:1 chats with you (both sides), each chat credited to the
+        handle it happened on; 'group' = what they wrote in group chats.
+        Per-handle numbers add up to the person's. Returns (by_handle, by_person)."""
+        con = self.con
+        by_handle = defaultdict(lambda: {"dm": 0, "group": 0})
+        by_person = defaultdict(lambda: {"dm": 0, "group": 0})
+        best = {}  # 1:1 chat -> (their messages from this handle, handle, person, chat size)
+        for cid, size, pid, hid, n in con.execute(
+                "SELECT c.id, c.message_count, c.counterpart_id, h.id, "
+                "(SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.handle_id = h.id) "
+                "FROM conversations c JOIN handles h ON h.person_id = c.counterpart_id "
+                "WHERE c.is_group = 0 AND c.counterpart_id IS NOT NULL AND (h.id IN "
+                "(SELECT handle_id FROM members WHERE conversation_id = c.id) OR h.id IN "
+                "(SELECT handle_id FROM messages WHERE conversation_id = c.id))"):
+            if cid not in best or n > best[cid][0]:
+                best[cid] = (n, hid, pid, size)
+        for _, hid, pid, size in best.values():
+            by_handle[hid]["dm"] += size
+            by_person[pid]["dm"] += size
+        for hid, pid, n in con.execute(
+                "SELECT m.handle_id, h.person_id, COUNT(*) FROM messages m "
+                "JOIN conversations c ON c.id = m.conversation_id JOIN handles h ON h.id = m.handle_id "
+                "WHERE c.is_group = 1 AND m.kind != 'system' GROUP BY m.handle_id"):
+            by_handle[hid]["group"] += n
+            by_person[pid]["group"] += n
+        return by_handle, by_person
+
     def group_strangers(self, cid: int, hide: bool = False, hidden: bool = False) -> list:
         """People in a group chat you have no 1:1 chat with on any platform: the friends of friends
         that big groups bring in. With hide=True they are hidden from charts, people lists and
@@ -640,10 +686,22 @@ class Store:
                     changed += len(pids)
             return changed
 
+    # A person seen only in group chats must have written this much to be worth suggesting:
+    # big groups otherwise flood the list with people who said one thing once.
+    SUGGEST_MIN_GROUP_ONLY = 10
+
     def suggestions(self, limit: int = 60) -> list:
-        """Candidate merges across platforms, scored by name similarity."""
+        """Candidate merges, scored by how strongly the names agree.
+
+        - 'identical name': the same full name (two or more words, or a long username) on
+          different platforms, or on one platform for two accounts (a changed number).
+        - 'similar name': near-identical spellings ('Papavassiliou' / 'Papavasiliou').
+        - 'first name matches': one side is just the other's first name ('Ossian' / 'Ossian Keith').
+        - 'same first name': only first names agree; weakest, kept for cross-platform pairs.
+        People only seen in group chats with few messages are left out, and so are pairs on
+        the same platform unless their full names are identical."""
         dismissed = set(tuple(x) for x in self.get_setting("dismissed_suggestions", []) or [])
-        people = defaultdict(lambda: {"names": set(), "platforms": set(), "name": "", "count": 0})
+        people = defaultdict(lambda: {"names": set(), "platforms": set(), "name": ""})
         for r in self.con.execute(
                 "SELECT p.id, p.name, h.platform, h.handle, h.display_name FROM persons p "
                 "JOIN handles h ON h.person_id = p.id WHERE p.is_me = 0 AND p.hidden = 0"):
@@ -651,29 +709,32 @@ class Store:
             d["name"] = r["name"]
             d["platforms"].add(r["platform"])
             for n in (r["name"], r["handle"], r["display_name"]):
-                if n:
+                if n and not _is_number_like(n):
                     d["names"].add(n)
-        counts = dict(self.con.execute(
+        dm = dict(self.con.execute(
             "SELECT c.counterpart_id, SUM(c.message_count) FROM conversations c "
             "WHERE c.counterpart_id IS NOT NULL GROUP BY 1").fetchall())
-        # people only seen in group chats still count, by what they wrote
-        for pid, n in self.con.execute(
-                "SELECT h.person_id, COUNT(*) FROM messages m JOIN handles h ON h.id = m.handle_id "
-                "WHERE m.kind != 'system' GROUP BY 1"):
-            counts[pid] = max(counts.get(pid) or 0, n)
-        ids = [p for p in people if counts.get(p, 0) > 0]
-        norm = {p: {normalize_name(n) for n in people[p]["names"]} - {""} for p in ids}
-        firsts = {}
-        for p in ids:
-            firsts[p] = {normalize_name(n.split()[0]) for n in people[p]["names"] if n.split()}
+        sent = dict(self.con.execute(
+            "SELECT h.person_id, COUNT(*) FROM messages m JOIN handles h ON h.id = m.handle_id "
+            "WHERE m.kind != 'system' GROUP BY 1").fetchall())
+
+        def weight(p):
+            return max(dm.get(p) or 0, sent.get(p) or 0)
+
+        ids = [p for p in people if people[p]["names"] and (
+            (dm.get(p) or 0) > 0 or (sent.get(p) or 0) >= self.SUGGEST_MIN_GROUP_ONLY)]
+        words = {p: [w for w in (_name_words(n) for n in people[p]["names"]) if w] for p in ids}
+        full = {p: {"".join(w) for w in words[p] if len(w) >= 2 or len(w[0]) >= 8} for p in ids}
+        norm = {p: {"".join(w) for w in words[p]} for p in ids}
+        firsts = {p: {w[0] for w in words[p] if len(w[0]) >= 3} for p in ids}
+
         blocks = defaultdict(set)
         for p in ids:
             for n in norm[p]:
                 if len(n) >= 3:
                     blocks["n:" + n[:4]].add(p)
             for f in firsts[p]:
-                if len(f) >= 3:
-                    blocks["f:" + f].add(p)
+                blocks["f:" + f].add(p)
         pairs = set()
         for members in blocks.values():
             if len(members) > 200:
@@ -682,32 +743,33 @@ class Store:
             for i, a in enumerate(ms):
                 for b in ms[i + 1:]:
                     pairs.add((a, b))
+
         out = []
         for a, b in sorted(pairs):
-            if people[a]["platforms"] & people[b]["platforms"] and not (
-                    norm[a] & norm[b]):
-                continue  # same platform: different accounts unless names identical
-            if (min(a, b), max(a, b)) in dismissed:
+            if (a, b) in dismissed:
                 continue
+            same_platform = bool(people[a]["platforms"] & people[b]["platforms"])
             score, why = 0.0, ""
-            if norm[a] & norm[b]:
+            if full[a] & full[b]:
                 score, why = 1.0, "identical name"
-            else:
+            elif not same_platform:
                 best = 0.0
                 for x in norm[a]:
                     for y in norm[b]:
-                        if len(x) >= 4 and len(y) >= 4:
-                            if x.startswith(y) or y.startswith(x):
-                                best = max(best, 0.9)
-                            r = difflib.SequenceMatcher(None, x, y).ratio()
-                            best = max(best, r)
+                        if len(x) >= 5 and len(y) >= 5:
+                            best = max(best, difflib.SequenceMatcher(None, x, y).ratio())
                 if best >= 0.9:
-                    score, why = best, "similar name"
-                elif firsts[a] & firsts[b] and all(len(f) >= 3 for f in firsts[a] & firsts[b]):
+                    score, why = round(best, 2), "similar name"
+                elif any(_word_prefix(x, y) or _word_prefix(y, x) for x in words[a] for y in words[b]):
+                    score, why = 0.8, "first name matches"
+                elif firsts[a] & firsts[b]:
                     score, why = 0.6, "same first name"
-            if score >= 0.6:
-                out.append({"a": a, "b": b, "score": round(score, 2), "reason": why})
-        out.sort(key=lambda s: (-s["score"], -(counts.get(s["a"], 0) + counts.get(s["b"], 0))))
+            if score:
+                out.append({"a": a, "b": b, "score": score, "reason": why,
+                            "weight": min(weight(a), weight(b))})
+        out.sort(key=lambda s: (-s["score"], -s["weight"]))
+        for s in out:
+            del s["weight"]
         return out[:limit]
 
     def dismiss_suggestion(self, a: int, b: int) -> None:

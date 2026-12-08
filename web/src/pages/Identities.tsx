@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, Handle, PersonRow } from '../api'
+import { api, Handle, PersonRow, SuggPerson } from '../api'
 import { Card, ErrorBox, Loading, PlatformDot, useApp, useData } from '../components'
 import { PLATFORM_NAME, fmt } from '../theme'
+import { MergeWith } from '../MergeWith'
 
 export default function Identities() {
   const { version, bump, toast } = useApp()
@@ -12,6 +13,10 @@ export default function Identities() {
   const [selected, setSelected] = useState<number[]>([])
   const [limit, setLimit] = useState(80)
   const [showHidden, setShowHidden] = useState(false)
+  const [suggOpen, setSuggOpen] = useState(() => localStorage.getItem('textplot.suggOpen') !== '0')
+  const [suggShown, setSuggShown] = useState(5)
+  const [showWeak, setShowWeak] = useState(false)
+  const toggleSugg = () => { localStorage.setItem('textplot.suggOpen', suggOpen ? '0' : '1'); setSuggOpen(!suggOpen) }
 
   const act = async (p: Promise<unknown>, msg: string) => {
     try { await p; toast(msg); bump() } catch (e) { toast(String((e as Error).message), 'err') }
@@ -52,9 +57,19 @@ export default function Identities() {
       )}
 
       {sugg.data && sugg.data.length > 0 && (
-        <Card title="Suggested merges" subtitle={`${sugg.data.length} likely duplicates across platforms`}>
+        <Card title="Suggested merges"
+          subtitle={(() => {
+            const strong = sugg.data.filter(s => s.score >= 0.8).length
+            return `${strong} likely ${strong === 1 ? 'match' : 'matches'}` + (sugg.data.length > strong ? ` · ${sugg.data.length - strong} first-name-only` : '')
+          })()}
+          actions={<button className="btn ghost small" onClick={toggleSugg} aria-expanded={suggOpen}>{suggOpen ? 'Collapse' : 'Show'}</button>}>
+          {suggOpen && (() => {
+            const pool = showWeak ? sugg.data : sugg.data.filter(s => s.score >= 0.8)
+            const weak = sugg.data.length - sugg.data.filter(s => s.score >= 0.8).length
+            return <>
           <div className="suggestions">
-            {sugg.data.slice(0, 12).map(s => (
+            {pool.length === 0 && <p className="muted small">No strong matches left.</p>}
+            {pool.slice(0, suggShown).map(s => (
               <div key={`${s.a.id}-${s.b.id}`} className="sugg">
                 <SuggSide p={s.a} />
                 <div className="sugg-mid"><span className={'score ' + (s.score >= 0.9 ? 'hi' : '')}>{Math.round(s.score * 100)}%</span><span className="muted small">{s.reason}</span></div>
@@ -66,6 +81,12 @@ export default function Identities() {
               </div>
             ))}
           </div>
+          <div className="sugg-more">
+            {pool.length > suggShown && <button className="btn ghost small" onClick={() => setSuggShown(suggShown + 10)}>Show {Math.min(10, pool.length - suggShown)} more</button>}
+            {weak > 0 && <label className="small muted"><input type="checkbox" checked={showWeak} onChange={e => setShowWeak(e.target.checked)} /> Include {weak} first-name-only matches</label>}
+          </div>
+            </>
+          })()}
         </Card>
       )}
 
@@ -87,7 +108,7 @@ export default function Identities() {
         {people.error && <ErrorBox msg={people.error} />}
         {!people.data ? <Loading /> : (
           <table className="table people-table">
-            <thead><tr><th style={{ width: 28 }}></th><th>Name</th><th>Handles</th><th className="num">1:1 msgs</th><th className="num">Sent by</th><th></th></tr></thead>
+            <thead><tr><th style={{ width: 28 }}></th><th>Name</th><th>Handles</th><th className="num" title="Every message in your 1:1 chats with them, from either of you">1:1 chats</th><th className="num" title="Messages they sent in group chats">Sent in groups</th><th></th></tr></thead>
             <tbody>
               {list.slice(0, limit).map(p => (
                 <PersonRowView key={p.id} p={p} checked={selected.includes(p.id)} all={people.data!}
@@ -104,12 +125,12 @@ export default function Identities() {
   )
 }
 
-function SuggSide({ p }: { p: { id: number; name: string; handles: Handle[]; messages: number } }) {
+function SuggSide({ p }: { p: SuggPerson }) {
   return (
     <div className="sugg-side">
       <a href={'#/people/' + p.id}><b>{p.name}</b></a>
       <div className="handles">{p.handles.slice(0, 3).map(h => <span key={h.platform + h.handle} className="handle"><PlatformDot p={h.platform} />{h.handle}</span>)}</div>
-      <span className="muted small">{fmt(p.messages)} messages</span>
+      <span className="muted small">{[p.dm_messages ? `${fmt(p.dm_messages)} in 1:1 chats` : '', p.group_messages ? `${fmt(p.group_messages)} sent in groups` : ''].filter(Boolean).join(' · ') || 'no messages'}</span>
     </div>
   )
 }
@@ -131,9 +152,10 @@ function PersonRowView({ p, checked, onCheck, all, act }: {
       </td>
       <td><div className="handles">{p.handles.map(h => <HandleChip key={h.id} h={h} person={p} all={all} act={act} />)}</div></td>
       <td className="num">{p.dm_messages ? fmt(p.dm_messages) : '—'}</td>
-      <td className="num muted">{fmt(p.authored)}</td>
+      <td className="num muted">{p.group_messages ? fmt(p.group_messages) : '—'}</td>
       <td className="row-actions">
         {!p.is_me && <a className="btn ghost small" href={'#/people/' + p.id}>Open</a>}
+        {!p.is_me && <MergeWith person={p} people={all} />}
         {!p.is_me && <button className="btn ghost small" onClick={() => act(api.patchPerson(p.id, { hidden: !p.hidden }), p.hidden ? 'Unhidden' : 'Hidden from charts')}>{p.hidden ? 'Unhide' : 'Hide'}</button>}
         {!p.is_me && <button className="btn ghost small" onClick={() => { if (confirm(`Mark "${p.name}" as you? Their handles become yours.`)) act(api.patchPerson(p.id, { is_me: true }), 'Updated') }}>This is me</button>}
       </td>
@@ -153,7 +175,8 @@ function HandleChip({ h, person, all, act }: { h: Handle; person: PersonRow; all
   const targets = all.filter(p => p.id !== person.id && (!q || p.name.toLowerCase().includes(q.toLowerCase()))).slice(0, 8)
   return (
     <span className="handle-wrap" ref={ref}>
-      <button className="handle" onClick={() => setOpen(!open)} title={`${PLATFORM_NAME[h.platform] ?? h.platform}: ${h.handle}${h.display_name ? ' (' + h.display_name + ')' : ''} · ${fmt(h.messages)} msgs`}>
+      <button className="handle" onClick={() => setOpen(!open)} title={`${PLATFORM_NAME[h.platform] ?? h.platform}: ${h.handle}${h.display_name ? ' (' + h.display_name + ')' : ''}
+${fmt(h.dm_messages ?? 0)} in 1:1 chats · ${fmt(h.group_messages ?? 0)} sent in groups`}>
         <PlatformDot p={h.platform} />{h.display_name && h.display_name !== h.handle ? h.display_name : h.handle}
       </button>
       {open && (

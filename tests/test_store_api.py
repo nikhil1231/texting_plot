@@ -77,6 +77,7 @@ def test_delete_source_cleans_up(store, exports):
 
 
 def test_merge_split_and_suggestions(store, exports):
+    store.SUGGEST_MIN_GROUP_ONLY = 1  # the sample WhatsApp Bob only wrote in a group
     ingest(store, exports["messenger"])
     ingest(store, exports["wa_ios_zip"])
     # 'Bob Jones' auto-linked across messenger + whatsapp
@@ -210,6 +211,7 @@ def test_api_upload_zip_and_folder(client, exports):
 
 
 def test_api_identity_endpoints(client, exports):
+    client.app.state.store.SUGGEST_MIN_GROUP_ONLY = 1
     wait_job(client, client.post("/api/import/path", json={"path": str(exports["messenger"])}).json()["job"])
     wait_job(client, client.post("/api/import/path", json={"path": str(exports["wa_ios_zip"])}).json()["job"])
     people = {p["name"]: p for p in client.get("/api/people").json()}
@@ -313,3 +315,46 @@ def test_move_only_handle_of_a_dm_partner(store, exports):
     import pytest
     with pytest.raises(KeyError):
         store.assign_handle(hid, 10 ** 9)
+
+
+def test_suggestions_skip_noise(store):
+    """Pairs a person would want to see, and the noise big group chats used to add."""
+    from textplot.model import ParsedSource
+    T = 1709294400
+    src = ParsedSource("whatsapp", "w")
+    src.owner = "(me)"
+    def chat(key, who, n, group=False, others=()):
+        c = src.conv(key, key)
+        c.is_group = group
+        c.participants |= {"(me)", who, *others}
+        for i in range(n):
+            src.add(key, who, T + i * 60 + hash(key) % 50, f"{key} {i}", "text")
+    src.display_names.update({"+1": "Ossian", "+2": "Josh", "+3": "Josh", "+4": "Shami", "+5": "Max Haines"})
+    chat("dm-ossian", "+1", 20)
+    chat("dm-josh", "+2", 20)
+    chat("group", "+3", 1, group=True, others=("+4",))        # Josh again, 1 group message
+    chat("dm-shami", "+4", 20)
+    chat("dm-max", "+5", 20)
+    store.ingest(src)
+    m = ParsedSource("messenger", "m")
+    m.owner = "Me Myself"
+    for key, who in (("ok", "Ossian Keith"), ("sa", "Shamil Amirov"), ("mh", "Max Haines")):
+        c = m.conv(key, key)
+        c.participants |= {"Me Myself", who}
+        for i in range(20):
+            m.add(key, who, T + i, f"{key} {i}", "text")
+    store.ingest(m)
+    names = dict(store.con.execute("SELECT id, name FROM persons"))
+    got = {frozenset((names[s["a"]], names[s["b"]])): s["reason"] for s in store.suggestions()}
+    assert got.get(frozenset(("Ossian", "Ossian Keith"))) == "first name matches"
+    assert frozenset(("Josh", "Josh")) not in got              # 1 group message, and same platform
+    assert frozenset(("Shami", "Shamil Amirov")) not in got    # 'Shami' is not 'Shamil'
+
+
+def test_people_table_numbers_add_up(client, exports):
+    wait_job(client, client.post("/api/import/path", json={"path": str(exports["root"])}).json()["job"])
+    rows = client.get("/api/people").json()
+    assert any(r["dm_messages"] for r in rows) and any(r["group_messages"] for r in rows)
+    for r in rows:
+        assert sum(h["dm_messages"] for h in r["handles"]) == r["dm_messages"], r
+        assert sum(h["group_messages"] for h in r["handles"]) == r["group_messages"], r

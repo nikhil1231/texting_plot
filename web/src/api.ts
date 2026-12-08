@@ -49,11 +49,12 @@ export interface Detail {
   groups?: { id: number; title: string; platform: string; group_messages: number; sent: number; first_ts: number | null; last_ts: number | null }[]
 }
 
-export interface Handle { id: number; platform: string; handle: string; display_name: string | null; person_id?: number; messages?: number }
-export interface PersonRow { id: number; name: string; is_me: number; hidden: number; dm_messages: number; authored: number; handles: Handle[] }
+export interface Handle { id: number; platform: string; handle: string; display_name: string | null; person_id?: number; messages?: number; dm_messages?: number; group_messages?: number }
+export interface PersonRow { id: number; name: string; is_me: number; hidden: number; dm_messages: number; group_messages: number; handles: Handle[] }
+export interface SuggPerson { id: number; name: string; handles: Handle[]; messages: number; dm_messages: number; group_messages: number }
 export interface Suggestion {
-  a: { id: number; name: string; handles: Handle[]; messages: number }
-  b: { id: number; name: string; handles: Handle[]; messages: number }
+  a: SuggPerson
+  b: SuggPerson
   score: number; reason: string
 }
 export interface SourceRow {

@@ -275,20 +275,22 @@ def create_app(db_path: str = "textplot.db") -> FastAPI:
     # ---------------------------------------------------------------- identities
     @app.get("/api/people")
     def people(q: Optional[str] = None):
-        rows = store.con.execute(
-            "SELECT p.id, p.name, p.is_me, p.hidden, "
-            "(SELECT COALESCE(SUM(message_count), 0) FROM conversations WHERE counterpart_id = p.id) AS dm_messages, "
-            "(SELECT COUNT(*) FROM messages m JOIN handles h ON h.id = m.handle_id WHERE h.person_id = p.id "
-            " AND m.kind != 'system') AS authored "
-            "FROM persons p ORDER BY p.is_me DESC, dm_messages DESC, authored DESC").fetchall()
+        by_handle, by_person = store.message_counts()
+        rows = [dict(r) for r in store.con.execute("SELECT p.id, p.name, p.is_me, p.hidden FROM persons p")]
+        for r in rows:
+            c = by_person.get(r["id"]) or {"dm": 0, "group": 0}
+            r["dm_messages"], r["group_messages"] = c["dm"], c["group"]
+        rows.sort(key=lambda r: (-r["is_me"], -r["dm_messages"], -r["group_messages"]))
         handles = {}
-        for h in store.con.execute(
-                "SELECT h.id, h.platform, h.handle, h.display_name, h.person_id, "
-                "(SELECT COUNT(*) FROM messages m WHERE m.handle_id = h.id) AS messages FROM handles h"):
-            handles.setdefault(h["person_id"], []).append(dict(h))
+        for h in store.con.execute("SELECT h.id, h.platform, h.handle, h.display_name, h.person_id FROM handles h"):
+            h = dict(h)
+            c = by_handle.get(h["id"]) or {"dm": 0, "group": 0}
+            h["dm_messages"], h["group_messages"] = c["dm"], c["group"]
+            h["messages"] = c["dm"] + c["group"]
+            handles.setdefault(h["person_id"], []).append(h)
         out = []
         for r in rows:
-            d = dict(r)
+            d = r
             d["handles"] = sorted(handles.get(r["id"], []), key=lambda h: -h["messages"])
             if q:
                 ql = q.lower()
@@ -301,19 +303,17 @@ def create_app(db_path: str = "textplot.db") -> FastAPI:
 
     @app.get("/api/people/suggestions")
     def suggestions():
-        sugg = store.suggestions()
+        sugg = store.suggestions(limit=200)
+        _, by_person = store.message_counts()
         ids = {s["a"] for s in sugg} | {s["b"] for s in sugg}
         info = {}
         for pid in ids:
             p = store.con.execute("SELECT id, name FROM persons WHERE id = ?", (pid,)).fetchone()
             hs = [dict(h) for h in store.con.execute(
                 "SELECT platform, handle, display_name FROM handles WHERE person_id = ?", (pid,))]
-            n = store.con.execute("SELECT COALESCE(SUM(message_count),0) FROM conversations WHERE counterpart_id = ?",
-                                  (pid,)).fetchone()[0]
-            # people only seen in group chats: count what they wrote
-            sent = store.con.execute("SELECT COUNT(*) FROM messages m JOIN handles h ON h.id = m.handle_id "
-                                     "WHERE h.person_id = ? AND m.kind != 'system'", (pid,)).fetchone()[0]
-            info[pid] = {"id": pid, "name": p["name"], "handles": hs, "messages": max(n, sent)}
+            c = by_person.get(pid) or {"dm": 0, "group": 0}
+            info[pid] = {"id": pid, "name": p["name"], "handles": hs, "messages": c["dm"] + c["group"],
+                         "dm_messages": c["dm"], "group_messages": c["group"]}
         return [{**s, "a": info[s["a"]], "b": info[s["b"]]} for s in sugg]
 
     @app.post("/api/people/suggestions/dismiss")
