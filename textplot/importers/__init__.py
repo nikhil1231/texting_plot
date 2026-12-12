@@ -149,6 +149,7 @@ def _sqlite_tables(p: Path) -> set:
 def classify(files: list[InputFile], platform_hint: Optional[str] = None) -> dict:
     """-> {kind: [InputFile]} where kind is a parser key."""
     groups = defaultdict(list)
+    snap_extra = []  # account.json / friends.json: Snapchat's only if they sit beside its chat history
     for f in files:
         low = f.display_name.lower()
         rel = f.rel.lower()
@@ -158,10 +159,13 @@ def classify(files: list[InputFile], platform_hint: Optional[str] = None) -> dic
                 else "messenger")
             groups["meta:" + plat].append(f)
         elif low.endswith(".json"):
-            if low in ("chat_history.json", "snap_history.json", "account.json") and (
-                    "snap" in rel or low != "account.json"):
+            if low in ("chat_history.json", "snap_history.json"):
                 groups["snapchat"].append(f)
                 continue
+            if low in ("account.json", "friends.json"):
+                snap_extra.append(f)
+                if "snap" in rel:
+                    continue
             head = f.head()
             if low == "result.json" or ('"chats"' in head and '"personal_information"' in head) or (
                     '"type": "personal_chat"' in head or '"type":"personal_chat"' in head):
@@ -196,6 +200,9 @@ def classify(files: list[InputFile], platform_hint: Optional[str] = None) -> dic
                 groups["skype-db"].append(f)
             elif {"message", "handle", "chat"} <= tables:
                 groups["imessage"].append(f)
+    if groups.get("snapchat"):
+        homes = {f.parent_rel for f in groups["snapchat"]}
+        groups["snapchat"] += [f for f in snap_extra if f.parent_rel in homes or "snap" in f.rel.lower()]
     return groups
 
 

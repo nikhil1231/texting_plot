@@ -26,11 +26,24 @@ def _snap_kind(media: str, snap: bool) -> str:
         return "sticker"
     if media in ("SHARE", "LINK", "STORY_REPLY"):
         return "link"
-    if media in ("STATUS", "STATUSPARTICIPANTREMOVED", "STATUSERASEDMESSAGE"):
+    if media.startswith("STATUS"):
         return "system"
     if "CALL" in media:
         return "call"
     return "media"
+
+
+def _snap_ts(r: dict) -> float:
+    """'Created(microseconds)' has held milliseconds in every export seen so far: pick the unit
+    that agrees with the whole-second 'Created' string."""
+    precise = r.get("Created(microseconds)")
+    coarse = parse_iso(r["Created"]) if r.get("Created") else None
+    if not precise:
+        return coarse
+    for scale in (1e3, 1e6, 1.0):
+        if coarse is None or abs(precise / scale - coarse) < 2:
+            return precise / scale
+    return coarse
 
 
 def parse_snapchat(files, ctx) -> list:
@@ -43,6 +56,17 @@ def parse_snapchat(files, ctx) -> list:
                 owner = f.read_json().get("Basic Information", {}).get("Username") or owner
             except Exception:
                 pass
+        elif name == "friends.json":
+            # {"Friends": [{Username, Display Name, ...}], "Deleted Friends": [...], ...}
+            try:
+                data = f.read_json()
+            except Exception:
+                continue
+            for rows in (data.values() if isinstance(data, dict) else ()):
+                for r in rows if isinstance(rows, list) else ():
+                    u, dn = r.get("Username"), (r.get("Display Name") or "").strip()
+                    if u and dn and dn != u:
+                        src.display_names.setdefault(u, dn)
     for f in files:
         name = f.display_name.lower()
         if name not in ("chat_history.json", "snap_history.json"):
@@ -78,8 +102,7 @@ def parse_snapchat(files, ctx) -> list:
                     sender = r.get("From")
                     if r.get("IsSender"):
                         owner = owner or sender
-                    us = r.get("Created(microseconds)")
-                    ts = us / 1e6 if us else parse_iso(r["Created"])
+                    ts = _snap_ts(r)
                     content = r.get("Content")
                     src.add(conv_id, sender, ts, content or None, _snap_kind(r.get("Media Type"), snap))
     src.owner = owner or (SNAP_ME if any(m.sender == SNAP_ME for m in src.messages) else None)

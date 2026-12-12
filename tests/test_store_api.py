@@ -358,3 +358,109 @@ def test_people_table_numbers_add_up(client, exports):
     for r in rows:
         assert sum(h["dm_messages"] for h in r["handles"]) == r["dm_messages"], r
         assert sum(h["group_messages"] for h in r["handles"]) == r["group_messages"], r
+
+
+def _fb_thread(root, folder, title, participants, msgs):
+    import json
+    d = root / "messages" / "inbox" / folder
+    d.mkdir(parents=True)
+    (d / "message_1.json").write_text(json.dumps({
+        "participants": [{"name": p} for p in participants], "title": title,
+        "thread_path": f"inbox/{folder}",
+        "messages": [{"sender_name": s, "timestamp_ms": t, "content": c} for s, t, c in msgs]}), encoding="utf-8")
+
+
+def test_newer_messenger_export_reconciles_renumbered_threads(store, tmp_path):
+    """A newer Facebook export renumbers chat folders, blanks deactivated accounts' names
+    and drops the 'type' field. Shared messages are matched by exact timestamp, not doubled."""
+    T = 1_600_000_000_000
+    old, new = tmp_path / "old", tmp_path / "new"
+    alice = [("Alice Smith" if i % 2 else "Sam Owner", T + i * 1000, f"msg {i}") for i in range(10)]
+    _fb_thread(old, "alicesmith_x1y2z3", "Alice Smith", ["Alice Smith", "Sam Owner"], alice)
+    _fb_thread(old, "bobjones_q9q9q9", "Bob Jones", ["Bob Jones", "Sam Owner"],
+               [("Bob Jones", T + 5, "hi"), ("Sam Owner", T + 7, "yo"), ("Bob Jones", T + 9, "ok")])
+    ingest(store, old)
+
+    later = [("" if s == "Alice Smith" else s, t, c) for s, t, c in alice]
+    later += [("", T + 99_000, "still here"), ("Sam Owner", T + 99_500, "Sam Owner left the group.")]
+    _fb_thread(new, "10208624846373296", "", ["", "Sam Owner"], later)
+    # Bob renamed himself; an unrelated chat with him only exists in the new export
+    _fb_thread(new, "bobjones_7777", "Robert Jones", ["Robert Jones", "Sam Owner"],
+               [("Robert Jones", T + 5, "hi"), ("Sam Owner", T + 7, "yo"), ("Robert Jones", T + 9, "ok"),
+                ("Robert Jones", T + 50_000, "new")])
+    _fb_thread(new, "bobgroup_1", "Bob & co", ["Robert Jones", "Sam Owner", "Carol"],
+               [("Robert Jones", T + 60_000, "group hi"), ("Carol", T + 61_000, "hey")])
+    r = {x["label"]: x for x in ingest(store, new)}["Messenger"]
+    assert r["messages"] == 5 and r["duplicates"] == 13
+
+    con = store.con
+    convs = dict(con.execute("SELECT external_key, title FROM conversations"))
+    assert convs["alicesmith_x1y2z3"] == "Alice Smith"          # stored key and title kept
+    assert "10208624846373296" not in convs
+    alice_pid = person_by_name(store, "Alice Smith")
+    row = con.execute("SELECT h.person_id, m.kind FROM messages m JOIN handles h ON h.id = m.handle_id "
+                      "WHERE m.text = 'still here'").fetchone()
+    assert row[0] == alice_pid                                   # credited to Alice, not "Facebook user"
+    assert con.execute("SELECT kind FROM messages WHERE text LIKE '%left the group.'").fetchone()[0] == "system"
+    assert con.execute("SELECT counterpart_id FROM conversations WHERE external_key = 'alicesmith_x1y2z3'"
+                       ).fetchone()[0] == alice_pid
+    assert not con.execute("SELECT 1 FROM persons WHERE name = 'Facebook user'").fetchone()
+    # Robert Jones is Bob Jones: one person, group message included
+    bob = person_by_name(store, "Bob Jones") or person_by_name(store, "Robert Jones")
+    assert con.execute("SELECT COUNT(DISTINCT person_id) FROM handles WHERE handle IN ('Bob Jones', 'Robert Jones')"
+                       ).fetchone()[0] == 1
+    assert con.execute("SELECT h.person_id FROM messages m JOIN handles h ON h.id = m.handle_id "
+                       "WHERE m.text = 'group hi'").fetchone()[0] == bob
+
+
+def test_newer_snapchat_export_replaces_legacy_stubs(store, tmp_path):
+    """A 2019-style export (no text, whole seconds, group messages under the group's name) and a
+    newer one (text, millisecond times stored in 'Created(microseconds)') describe the same chats."""
+    import json
+    from datetime import datetime, timezone
+
+    def iso(t):
+        return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    T = 1554596321.925
+    old = tmp_path / "old_snap"
+    old.mkdir()
+    (old / "chat_history.json").write_text(json.dumps({
+        "Received Chat History": [
+            {"From": "alice.s", "Media Type": "TEXT", "Created": iso(round(T + 60))},
+            {"From": "THE GROUP", "Media Type": "TEXT", "Created": iso(round(T + 120))},  # from bob, in a group
+            {"From": "alice.s", "Media Type": "TEXT", "Created": iso(T + 900)},  # never saved: stays
+        ],
+        "Sent Chat History": [
+            {"To": "alice.s", "Media Type": "TEXT", "Created": iso(round(T) - 2)},  # logged 2 s early
+            {"To": "me.myself", "Media Type": "TEXT", "Created": iso(T + 1000)},  # a note to self
+        ]}))
+    r = ingest(store, old)[0]
+    assert r["messages"] == 5
+
+    new = tmp_path / "snapchat_new" / "json"
+    new.mkdir(parents=True)
+    ms = lambda t: int(t * 1000)  # noqa: E731
+    row = lambda frm, t, text, title=None, me=False: {  # noqa: E731
+        "From": frm, "Media Type": "TEXT", "Created": iso(t), "Content": text, "Conversation Title": title,
+        "IsSender": me, "Created(microseconds)": ms(t), "IsSaved": True, "Media IDs": ""}
+    (new / "chat_history.json").write_text(json.dumps({
+        "alice.s": [row("me.myself", T, "hi alice", me=True), row("alice.s", T + 60.3, "hey")],
+        "9f3b-group": [row("bob.b", T + 119.6, "group hello", title="New group name")],
+    }))
+    (new / "account.json").write_text(json.dumps({"Basic Information": {"Username": "me.myself", "Name": "Me"}}))
+    (new / "friends.json").write_text(json.dumps({"Friends": [
+        {"Username": "alice.s", "Display Name": "Alice Smith"}, {"Username": "bob.b", "Display Name": "Bob"}]}))
+    r = ingest(store, new)[0]
+    assert r["messages"] == 3 and r["replaced"] == 3
+    rows = store.con.execute("SELECT ts, text, is_me FROM messages ORDER BY ts").fetchall()
+    assert [(x["text"], x["is_me"]) for x in rows] == [
+        ("hi alice", 1), ("hey", 0), ("group hello", 0), (None, 0), (None, 1)]
+    assert abs(rows[0]["ts"] - T) < 0.01  # milliseconds, not microseconds
+    # the bare usernames now carry their friends-list names; the owner's old contact is me
+    assert person_by_name(store, "Alice Smith") and not person_by_name(store, "alice.s")
+    assert store.con.execute("SELECT p.is_me FROM handles h JOIN persons p ON p.id = h.person_id "
+                             "WHERE h.handle = 'me.myself'").fetchone()[0] == 1
+    # importing it again changes nothing
+    again = ingest(store, new)[0]
+    assert again["messages"] == 0 and again["replaced"] == 0

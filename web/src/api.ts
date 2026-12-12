@@ -71,6 +71,18 @@ export interface Ranking { periods: string[]; ranks: Record<string, { id: number
 export interface Unresolved { id: number; title: string; platform: string; message_count: number; members: { id: number; name: string; handle: string }[] }
 export interface PlatformInfo { id: string; name: string; help: string }
 
+// ---- personal data dumps
+export interface DumpRec { t: 'rec'; title?: string; time?: number; fields: [string, DumpNode][] }
+export type DumpNode =
+  | { t: 'text'; v: string } | { t: 'num'; v: number } | { t: 'bool'; v: boolean } | { t: 'time'; v: number }
+  | { t: 'link'; v: string; href: string } | { t: 'media'; uri: string; v?: string; time?: number }
+  | { t: 'list'; items: DumpNode[]; label?: string } | DumpRec
+export interface DumpProfile { name?: string; username?: string; birthday?: string; city?: string; joined?: number; picture?: string }
+export interface Dump { id: string; platform: string; path: string; label: string; added: number; exported: number | null; available?: boolean; profile?: DumpProfile }
+export interface DumpPage { path: string; title: string; kind: 'json' | 'gallery'; count: number | null; error?: string }
+export interface DumpTree { categories: { id: string; title: string; pages: number; sections: { id: string; title: string; pages: DumpPage[] }[] }[] }
+export interface DumpFile { path: string; title: string; subtitle: string | null; root: DumpNode }
+
 function qs(params: Record<string, string | number | undefined | null | string[]>) {
   const u = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) {
@@ -131,4 +143,11 @@ export const api = {
   platforms: () => req<PlatformInfo[]>('GET', '/api/platforms'),
   settings: () => req<{ timezone: string | null; my_names: string[]; me: { id: number; name: string } }>('GET', '/api/settings'),
   saveSettings: (b: { timezone?: string; my_names?: string[] }) => req('PUT', '/api/settings', b),
+  dumps: () => req<Dump[]>('GET', '/api/dumps'),
+  addDump: (path: string, platform?: string) => req<Dump>('POST', '/api/dumps', { path, platform: platform || null }),
+  removeDump: (id: string) => req('DELETE', `/api/dumps/${id}`),
+  dumpTree: (id: string) => req<DumpTree>('GET', `/api/dumps/${id}/tree`),
+  dumpFile: (id: string, path: string) => req<DumpFile>('GET', `/api/dumps/${id}/file` + qs({ path })),
+  dumpGallery: (id: string, path: string) => req<{ path: string; title: string; items: { uri: string; name: string; size: number; time: number; video: boolean }[] }>('GET', `/api/dumps/${id}/gallery` + qs({ path })),
+  dumpMediaUrl: (id: string, path: string) => `/api/dumps/${id}/media` + qs({ path }),
 }

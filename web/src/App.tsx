@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, Filters } from './api'
 import { Ctx, useData } from './components'
+import DataDumps from './pages/DataDumps'
 import Explore from './pages/Explore'
 import Identities from './pages/Identities'
 import Overview from './pages/Overview'
@@ -16,6 +17,13 @@ const NAV = [
   { id: 'rankings', label: 'Rankings', icon: 'M4 18l5-5 4 3 7-9M4 6h4M16 18h4' },
   { id: 'identities', label: 'Identities', icon: 'M8 7a3 3 0 106 0 3 3 0 00-6 0zM4 20c1-4 4-5 7-5s6 1 7 5M17 4l3 3-3 3M7 4L4 7l3 3' },
   { id: 'sources', label: 'Sources', icon: 'M12 3v12M7 10l5 5 5-5M4 17v3h16v-3' },
+]
+
+// Personal-data exports: their own section, apart from the message charts above
+const DATA_NAV = [
+  { id: 'facebook', label: 'Facebook', icon: 'M14 8h3V4h-3a4 4 0 00-4 4v2H7v4h3v7h4v-7h3l1-4h-4V8z' },
+  { id: 'instagram', label: 'Instagram', icon: 'M7 3h10a4 4 0 014 4v10a4 4 0 01-4 4H7a4 4 0 01-4-4V7a4 4 0 014-4zM12 16a4 4 0 100-8 4 4 0 000 8zM17.5 6.5h.01' },
+  { id: 'snapchat', label: 'Snapchat', icon: 'M12 3a6 6 0 00-6 6v2l-2 1 2 1c-1 2-2 3-3 3.5 1 1 2.5 1 3 1.5.5 1 1.5 2 3 1.5 1 0 1.5 1 3 1s2-1 3-1c1.5.5 2.5-.5 3-1.5.5-.5 2-.5 3-1.5-1-.5-2-1.5-3-3.5l2-1-2-1V9a6 6 0 00-6-6z' },
 ]
 
 function parseHash() {
@@ -60,7 +68,7 @@ export default function App() {
   }
 
   let page = route.page
-  if (empty && !['sources', 'identities'].includes(page)) page = 'welcome'
+  if (empty && !['sources', 'identities', 'data'].includes(page)) page = 'welcome'
 
   return (
     <Ctx.Provider value={ctx}>
@@ -73,6 +81,15 @@ export default function App() {
           <nav>
             {NAV.map(n => (
               <a key={n.id} href={'#/' + n.id} className={route.page === n.id || (route.page === 'group' && n.id === 'people') ? 'active' : ''}>
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden><path d={n.icon} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                {n.label}
+              </a>
+            ))}
+          </nav>
+          <nav aria-label="Personal data">
+            <a className={'nav-section' + (route.page === 'data' && !route.arg ? ' active' : '')} href="#/data">Personal data</a>
+            {DATA_NAV.map(n => (
+              <a key={n.id} href={'#/data/' + n.id} className={route.page === 'data' && route.arg.split('/')[0] === n.id ? 'active' : ''}>
                 <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden><path d={n.icon} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
                 {n.label}
               </a>
@@ -92,6 +109,7 @@ export default function App() {
           {page === 'rankings' && <Rankings />}
           {page === 'identities' && <Identities />}
           {page === 'sources' && <Sources />}
+          {page === 'data' && <DataDumps key={route.arg.split('/')[0]} arg={route.arg} />}
         </main>
       </div>
       <div className="toasts" aria-live="polite">

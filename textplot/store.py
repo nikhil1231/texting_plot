@@ -184,8 +184,12 @@ class Store:
         r = self.con.execute("SELECT id, display_name FROM handles WHERE platform = ? AND handle = ?",
                              key).fetchone()
         if r:
+            if owner is not None and handle == owner:
+                # the account owner, perhaps stored earlier as a contact (e.g. a note to self)
+                self.con.execute("UPDATE handles SET person_id = ? WHERE id = ?", (self.me_id, r["id"]))
             if display and not r["display_name"]:
                 self.con.execute("UPDATE handles SET display_name = ? WHERE id = ?", (display, r["id"]))
+                self._adopt_display_name(r["id"], platform, handle, display, cache)
             cache[key] = r["id"]
             return r["id"]
         name = display or handle
@@ -200,6 +204,27 @@ class Store:
             (platform, handle, display, pid))
         cache[key] = cur.lastrowid
         return cur.lastrowid
+
+    def _adopt_display_name(self, hid: int, platform: str, handle: str, display: str, cache: dict) -> None:
+        """A handle first seen bare (a username) has now got a human name: link it to the person
+        of that name, as a new handle would be, or else name its own person after it."""
+        r = self.con.execute("SELECT p.id, p.name, p.is_me, (SELECT COUNT(*) FROM handles WHERE person_id = p.id) n "
+                             "FROM handles h JOIN persons p ON p.id = h.person_id WHERE h.id = ?", (hid,)).fetchone()
+        if not r or r["is_me"] or r["n"] != 1 or r["name"] != handle:
+            return  # already named or merged by hand
+        if "_idx" not in cache:
+            cache["_idx"] = self._name_index()
+        idx = cache["_idx"]
+        norm = normalize_name(display)
+        match = idx["names"].get(norm, set()) - {r["id"]}
+        if len(norm) >= AUTO_MERGE_MIN_LEN and len(match) == 1:
+            pid = next(iter(match))
+            if platform not in idx["plats"][pid]:
+                self.con.execute("UPDATE handles SET person_id = ? WHERE id = ?", (pid, hid))
+                idx["plats"][pid].add(platform)
+                return
+        self.con.execute("UPDATE persons SET name = ? WHERE id = ?", (display, r["id"]))
+        idx["names"][norm].add(r["id"])
 
     def _name_index(self) -> dict:
         idx = {"names": defaultdict(set), "plats": defaultdict(set)}
@@ -247,6 +272,11 @@ class Store:
             hcache: dict = {}
             conv_ids = {}
             remap, skip_ranges, relink, replaced = self._reconcile_overlaps(src)
+            senders = {}
+            if src.platform in ("messenger", "instagram"):
+                senders, relink, skip_ts, skip_ranges = relink, {}, skip_ranges, {}
+            else:
+                skip_ts = {}
             if owner:
                 me_name = src.display_names.get(owner) or owner
                 cur = con.execute("SELECT name FROM persons WHERE is_me = 1").fetchone()[0]
@@ -260,15 +290,22 @@ class Store:
                 is_group = 1 if (c.is_group if c.is_group is not None else len(c.participants) > 2) else 0
                 if r:
                     cid = r[0]
-                    con.execute("UPDATE conversations SET title = ?, is_group = MAX(is_group, ?) WHERE id = ?",
-                                (c.title, is_group, cid))
+                    # an untitled chat keeps the stored title (e.g. a deactivated account's old name)
+                    keep = c.key != key and (c.title == c.key or "Facebook user" in c.title
+                                             or "Instagram user" in c.title)
+                    con.execute("UPDATE conversations SET title = CASE WHEN ? THEN title ELSE ? END, "
+                                "is_group = MAX(is_group, ?) WHERE id = ?", (keep, c.title, is_group, cid))
                 else:
                     cid = con.execute(
                         "INSERT INTO conversations(platform, external_key, title, is_group) VALUES (?,?,?,?)",
                         (src.platform, key, c.title, is_group)).lastrowid
                 conv_ids[key] = cid
                 for p in c.participants:
-                    hid = self._handle_id(src.platform, p, src.display_names.get(p), owner, hcache)
+                    hid = senders.get((c.key, p))
+                    if hid is None:
+                        if p.startswith("anon:") and c.key != key:
+                            continue  # a deactivated account in a matched chat is already a member
+                        hid = self._handle_id(src.platform, p, src.display_names.get(p), owner, hcache)
                     con.execute("INSERT OR IGNORE INTO members VALUES (?, ?)", (cid, hid))
 
             self._relink_handles(relink, conv_ids, hcache)
@@ -282,6 +319,11 @@ class Store:
                 if rng and rng[0] <= m.ts <= rng[1]:
                     skipped += 1
                     continue
+                already = skip_ts.get(ckey)
+                if already and already.get(round(m.ts, 3), 0) > 0:
+                    already[round(m.ts, 3)] -= 1
+                    skipped += 1
+                    continue
                 cid = conv_ids.get(ckey)
                 if cid is None:
                     cid = conv_ids[ckey] = con.execute(
@@ -289,8 +331,9 @@ class Store:
                         (src.platform, ckey, ckey)).lastrowid or con.execute(
                         "SELECT id FROM conversations WHERE platform=? AND external_key=?",
                         (src.platform, ckey)).fetchone()[0]
-                hid = (self._handle_id(src.platform, m.sender, src.display_names.get(m.sender), owner, hcache)
-                       if m.sender else None)
+                hid = senders.get((m.conversation, m.sender))
+                if hid is None and m.sender:
+                    hid = self._handle_id(src.platform, m.sender, src.display_names.get(m.sender), owner, hcache)
                 ts = round(m.ts, 3)
                 base = f"{int(ts)}|{m.sender}|{m.kind}|{(m.text or '')[:500]}"
                 seen[(cid, base)] += 1
@@ -314,6 +357,13 @@ class Store:
                 con.execute("DELETE FROM sources WHERE id != ? AND message_count = 0 AND platform = ?",
                             (sid, src.platform))
                 self._gc()
+            if senders:
+                self._link_renamed(src, senders)
+            if src.platform in ("messenger", "instagram"):
+                # deactivated accounts nobody can identify: hidden from people lists, still counted
+                con.execute("UPDATE persons SET hidden = 1 WHERE is_me = 0 AND id IN (SELECT person_id FROM handles "
+                            "WHERE handle LIKE 'anon:%') AND id NOT IN (SELECT person_id FROM handles "
+                            "WHERE handle NOT LIKE 'anon:%')")
             linked = self._apply_links(src)
             if inserted == 0:
                 con.execute("DELETE FROM sources WHERE id = ?", (sid,))
@@ -368,6 +418,53 @@ class Store:
     def _sig(ts: float, text: Optional[str]):
         return int(ts // 60), (text or "").strip()[:40]
 
+    def _replace_snap_stubs(self, src: ParsedSource) -> int:
+        """Old Snapchat exports (2019-2021) list every message with a whole-second time and no
+        text, in a chat named after the other username, or after the group for group messages,
+        and log sent messages a few seconds off. Newer exports carry the text of saved messages,
+        millisecond times and the real chat. Each new message takes the place of the nearest
+        matching stub (same direction and chat, sender too for received ones), if any."""
+        owner = src.owner
+        direct = {k for k, c in src.conversations.items() if not c.is_group}
+        stored = {(k, round(ts, 3)) for k, ts in self.con.execute(
+            "SELECT c.external_key, m.ts FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+            "WHERE c.platform = 'snapchat' AND m.ts != CAST(m.ts AS INTEGER)")}
+        cand = sorted((m for m in src.messages if (m.text or m.ts != int(m.ts))
+                       and (m.conversation, round(m.ts, 3)) not in stored), key=lambda m: m.ts)
+        if not cand:
+            return 0
+        stubs = defaultdict(list)  # (is_me, second) -> [(id, ts, chat key, handle)]
+        for mid, ts, is_me, key, handle in self.con.execute(
+                "SELECT m.id, m.ts, m.is_me, c.external_key, h.handle FROM messages m "
+                "JOIN conversations c ON c.id = m.conversation_id LEFT JOIN handles h ON h.id = m.handle_id "
+                "WHERE c.platform = 'snapchat' AND m.text IS NULL AND m.ts = CAST(m.ts AS INTEGER) "
+                "AND m.ts BETWEEN ? AND ? AND m.source_id IN (SELECT s.id FROM sources s WHERE NOT EXISTS "
+                "(SELECT 1 FROM messages t WHERE t.source_id = s.id AND t.text IS NOT NULL))",
+                (cand[0].ts - 6, cand[-1].ts + 6)):
+            stubs[(is_me, int(ts))].append((mid, ts, key, handle))
+        if not stubs:
+            return 0
+        used = set()
+        for m in cand:
+            me = 1 if m.sender == owner else 0
+            group = m.conversation not in direct
+            window = 5 if me else 1.5
+            best = None
+            for sec in range(int(m.ts - window), int(m.ts + window) + 1):
+                for mid, ts, key, handle in stubs.get((me, sec), ()):
+                    if mid in used or abs(ts - m.ts) > window:
+                        continue
+                    if group:
+                        ok = key not in direct  # the old export named the chat after the group
+                    else:
+                        ok = key == m.conversation and (me or handle == m.sender)
+                    if ok and (best is None or abs(ts - m.ts) < abs(best[1] - m.ts)):
+                        best = (mid, ts)
+            if best:
+                used.add(best[0])
+        self.con.executemany("DELETE FROM messages WHERE id = ?", [(i,) for i in used])
+        return len(used)
+
     def _reconcile_overlaps(self, src: ParsedSource):
         """Spot chats already stored under a different key (e.g. a WhatsApp .txt export, later
         imported again from the phone's database) by matching minute+text signatures.
@@ -377,6 +474,10 @@ class Store:
         Returns (key remap, skip ranges by key, handles to relink, number of replaced messages).
         """
         remap, skip, relink, replaced = {}, {}, {}, 0
+        if src.platform in ("messenger", "instagram"):
+            return self._reconcile_meta(src)
+        if src.platform == "snapchat":
+            return remap, skip, relink, self._replace_snap_stubs(src)
         if src.platform != "whatsapp":
             return remap, skip, relink, replaced
         con = self.con
@@ -436,6 +537,84 @@ class Store:
                                      (best,)).fetchone()
                 skip[keys[best]] = (lo - 60, hi + 60)
         return remap, skip, relink, replaced
+
+    META_MIN_SHARED = 3
+
+    def _reconcile_meta(self, src: ParsedSource):
+        """Messenger and Instagram renumber their chat folders between exports (an old
+        'alicesmith_9ojtzcxfda' is '10208624846373296' today), and newer exports blank out the
+        names of deactivated accounts. Both keep millisecond timestamps, so a chat is matched to
+        a stored one by the exact timestamps they share.
+
+        A matched chat keeps its stored key; messages already stored (same timestamp) are skipped,
+        and the senders of the shared messages tell which stored handle each incoming name is.
+        Returns (key remap, skip timestamps by key, sender map, 0)."""
+        con = self.con
+        incoming = defaultdict(list)
+        for m in src.messages:
+            incoming[m.conversation].append(m)
+        index = defaultdict(set)
+        span = {}
+        for cid, key, lo, hi in con.execute(
+                "SELECT id, external_key, first_ts, last_ts FROM conversations WHERE platform = ?",
+                (src.platform,)):
+            if key in src.conversations:
+                continue  # same key: ordinary fingerprint de-duplication handles it
+            span[cid] = (key, lo, hi)
+        if not span:
+            return {}, {}, {}, 0
+        for cid, ts in con.execute("SELECT m.conversation_id, m.ts FROM messages m JOIN conversations c "
+                                   "ON c.id = m.conversation_id WHERE c.platform = ?", (src.platform,)):
+            if cid in span:
+                index[round(ts, 3)].add(cid)
+        remap, skip, senders = {}, {}, {}
+        taken = set()
+        for key, msgs in sorted(incoming.items(), key=lambda kv: -len(kv[1])):
+            hits = defaultdict(int)
+            for m in msgs:
+                for cid in index.get(round(m.ts, 3), ()):
+                    hits[cid] += 1
+            best = max((c for c in hits if c not in taken), key=lambda c: hits[c], default=None)
+            if best is None:
+                continue
+            okey, lo, hi = span[best]
+            inside = sum(1 for m in msgs if lo is not None and lo - 1 <= m.ts <= hi + 1)
+            size = con.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ?", (best,)).fetchone()[0]
+            if hits[best] < min(self.META_MIN_SHARED, size) or hits[best] < 0.5 * inside:
+                continue  # a few coincidental timestamps, not the same chat
+            taken.add(best)
+            remap[key] = okey
+            stored = defaultdict(list)
+            for ts, hid in con.execute("SELECT ts, handle_id FROM messages WHERE conversation_id = ?", (best,)):
+                stored[round(ts, 3)].append(hid)
+            skip[okey] = {t: len(h) for t, h in stored.items()}
+            votes = defaultdict(lambda: defaultdict(int))
+            for m in msgs:
+                for hid in stored.get(round(m.ts, 3), ()):
+                    if hid is not None and m.sender is not None:
+                        votes[m.sender][hid] += 1
+            for name, v in votes.items():
+                top = max(v, key=v.get)
+                # one placeholder can stand for several deactivated people in a group chat:
+                # only map it when the shared messages agree on who it is
+                if v[top] >= (0.9 if name.startswith("anon:") else 0.5) * sum(v.values()):
+                    senders[(key, name)] = top
+        return remap, skip, senders, 0
+
+    def _link_renamed(self, src: ParsedSource, senders: dict) -> None:
+        """Someone who changed their name since the stored export: their new-name handle joins
+        the person the stored handle belongs to. Placeholder (deactivated) handles are left alone."""
+        con = self.con
+        done = set()
+        for (key, name), hid in senders.items():
+            if name.startswith("anon:") or (name, hid) in done:
+                continue
+            done.add((name, hid))
+            new = con.execute("SELECT id, person_id FROM handles WHERE platform = ? AND handle = ?",
+                              (src.platform, name)).fetchone()
+            old = con.execute("SELECT person_id, handle FROM handles WHERE id = ?", (hid,)).fetchone()
+            if new and old and new["id"] != hid and new["person_id"] != old["person_id"]:
+                self._merge(old["person_id"], [new["person_id"]])
 
     def _relink_handles(self, relink: dict, conv_ids: dict, hcache: dict) -> None:
         """Point the new handles of a replaced chat at the people the old handles belonged to,

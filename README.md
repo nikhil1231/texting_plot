@@ -21,7 +21,11 @@ Nothing leaves your computer: the server listens on `127.0.0.1` and all data is 
 | **CSV** | Any CSV with `timestamp, sender, conversation` columns (optional `text`, `platform`, `is_me`) |
 
 Point it at a single file, a folder or a `.zip`, and it detects what's inside. Re-importing a newer
-export only adds new messages, because messages are de-duplicated.
+export only adds new messages, because messages are de-duplicated. A newer Messenger or Instagram
+export is matched to the stored chats by exact millisecond timestamps, because Meta renumbers chat folders
+between exports and blanks the names of deactivated accounts. Their old names are kept, and people who
+renamed themselves stay one person. A newer Snapchat export takes the place of the text-less
+records an old (2019-2021) export left for the same messages, and its friends list names bare usernames.
 
 ## Running it
 
@@ -51,6 +55,10 @@ Command-line import works too:
 - **Rankings**: your top-N people each year, as a bump chart and a leaderboard.
 - **Identities**: merge a person's handles across platforms. It offers merge suggestions, split/move for single handles, a "this is me" fix for chats where the owner is ambiguous, and a bulk JSON alias map.
 - **Sources**: drag-and-drop or path import, per-platform export instructions, and removal of an import.
+- **Personal data** (its own sidebar section, apart from the message charts): browse a Facebook or Instagram
+  "Download your information" folder, or a Snapchat "My Data" folder (all parts extracted into one), in place:
+  profile, friends, searches, logins, ads, settings, media folders, Snapchat memories.
+  Every JSON file gets a page, shown as a searchable table, cards or a settings list. Add a folder by path on that page.
 
 ## How people are linked
 

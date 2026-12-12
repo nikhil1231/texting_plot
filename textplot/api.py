@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import stats
+from . import dumps, stats
 from .importers import Context, load_path
 from .model import PLATFORMS
 from .store import Store
@@ -107,6 +107,11 @@ class SettingsBody(BaseModel):
 
 class AliasMap(BaseModel):
     mapping: dict
+
+
+class DumpBody(BaseModel):
+    path: str
+    platform: Optional[str] = None
 
 
 def create_app(db_path: str = "textplot.db") -> FastAPI:
@@ -363,6 +368,78 @@ def create_app(db_path: str = "textplot.db") -> FastAPI:
                 "JOIN persons p ON p.id = h.person_id WHERE mb.conversation_id = ?", (r["id"],))]
             out.append(d)
         return out
+
+    # ---------------------------------------------------------------- personal data dumps
+    def dump_root(did: str) -> Path:
+        try:
+            return Path(dumps.get_dump(store, did)["path"])
+        except KeyError:
+            raise HTTPException(404, "Unknown data dump")
+
+    @app.get("/api/dumps")
+    def list_dumps():
+        out = []
+        for d in dumps.list_dumps(store):
+            root = Path(d["path"])
+            d = dict(d, available=root.is_dir())
+            if d["available"]:
+                d["profile"] = dumps.profile(root)
+            out.append(d)
+        return out
+
+    @app.post("/api/dumps")
+    def add_dump(body: DumpBody):
+        try:
+            return dumps.add_dump(store, body.path, body.platform or None)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.delete("/api/dumps/{did}")
+    def remove_dump(did: str):
+        dumps.remove_dump(store, did)
+        return {"ok": True}
+
+    @app.get("/api/dumps/{did}/tree")
+    def dump_tree(did: str):
+        root = dump_root(did)
+        if not root.is_dir():
+            raise HTTPException(404, f"Folder is gone: {root}")
+        return dumps.tree(root)
+
+    @app.get("/api/dumps/{did}/file")
+    def dump_file(did: str, path: str):
+        root = dump_root(did)
+        try:
+            p = dumps.safe_path(root, path)
+        except PermissionError:
+            raise HTTPException(403)
+        if not p.is_file() or p.suffix.lower() != ".json":
+            raise HTTPException(404)
+        try:
+            return dict(dumps.load_file(p), path=path)
+        except (ValueError, UnicodeDecodeError) as e:
+            raise HTTPException(422, f"Could not read {path}: {e}")
+
+    @app.get("/api/dumps/{did}/gallery")
+    def dump_gallery(did: str, path: str):
+        root = dump_root(did)
+        try:
+            return {"path": path, "title": dumps.humanize(Path(path).name or "Media"), "items": dumps.gallery(root, path)}
+        except PermissionError:
+            raise HTTPException(403)
+        except FileNotFoundError:
+            raise HTTPException(404)
+
+    @app.get("/api/dumps/{did}/media")
+    def dump_media(did: str, path: str):
+        root = dump_root(did)
+        try:
+            p = dumps.safe_path(root, path)
+        except PermissionError:
+            raise HTTPException(403)
+        if not p.is_file() or p.suffix.lower() not in dumps.MEDIA_EXT:
+            raise HTTPException(404)
+        return FileResponse(p, headers={"Cache-Control": "max-age=86400"})
 
     # ---------------------------------------------------------------- web UI
     if WEB_DIST.exists():

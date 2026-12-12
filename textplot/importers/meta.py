@@ -19,6 +19,41 @@ from ..util import fix_mojibake, parse_iso
 THREAD_FILE = re.compile(r"^message_\d+\.json$")
 GROUP_SUFFIX = re.compile(r"_[A-Za-z0-9_\-]{6,}$")
 
+# Names Meta puts on messages from deactivated or deleted accounts. Newer exports also leave the
+# name empty. They are not one person: each chat gets its own placeholder handle.
+ANONYMOUS = {"", "facebook user", "instagram user", "deleted user", "messenger user"}
+ANON_PREFIX = "anon:"
+
+# Exports since about 2023 dropped the "type" field (Subscribe/Unsubscribe marked group events).
+# Without it, events are told apart from chat text by their wording.
+SYSTEM_TEXT = re.compile(
+    r"( (left|joined) the (group|call|audio call|video call|video chat)\.?"
+    r"| (added|removed) .{1,120} (to|from) the group\.?"
+    r"| (added|removed) a participant( from the group)?\.?"
+    r"| added you (and \d+ others? )?to the group\.?"
+    r"| removed you from the group\.?"
+    r"| (named|renamed) the group( .*)?"
+    r"| changed the group (photo|name)\.?"
+    r"| changed the (chat )?theme\.?"
+    r"| changed the (chat )?emoji\.?"
+    r"| set the quick reaction to .*"
+    r"| set (the|your|his own|her own|their own) nickname.*"
+    r"| (created|started) (the group chat|this chat|a plan)\.?"
+    r"| started (a call|a video chat|sharing video)\.?"
+    r"| (is|are) now (an )?admins?\.?"
+    r"| and \d+ others? are now admins\.?"
+    r"| turned (on|off) member approval.*"
+    r"| poll is no longer available\.?"
+    r"| pinned a message\.?"
+    r"| marked the listing as .*"
+    r")$"
+    r"|^You('| a)re now connected on Messenger\.?$"
+    r"|^You are now connected on Messenger\.?$"
+    r"|^You can now (message and )?call each other.*"
+    r"|^You('re| are) now friends with .*"
+    r"|^Reacted .+ to your message ?$"
+)
+
 
 def _kind_classic(m: dict) -> str:
     t = m.get("type", "Generic")
@@ -41,13 +76,21 @@ def _kind_classic(m: dict) -> str:
         return "media"
     if c in ("Liked a message",) or c.startswith("Reacted "):
         return "system"
+    if "type" not in m and SYSTEM_TEXT.search(c):
+        return "system"
     return "text"
+
+
+def _anon(name, key: str):
+    """Deactivated or deleted accounts become a placeholder handle unique to the chat."""
+    return ANON_PREFIX + key if (name or "").strip().lower() in ANONYMOUS else name
 
 
 def parse_classic(threads: dict, platform: str) -> ParsedSource:
     """threads: thread-dir name -> list of InputFile (message_N.json)."""
     label = "Instagram" if platform == "instagram" else "Messenger"
     src = ParsedSource(platform, label)
+    untitled = []
     for tdir, files in threads.items():
         title = None
         key = None
@@ -59,14 +102,14 @@ def parse_classic(threads: dict, platform: str) -> ParsedSource:
                 title = fix_mojibake(data.get("title") or "") or tdir
                 key = data.get("thread_path") or tdir
                 key = key.split("/")[-1]
-                participants = [fix_mojibake(p.get("name") if isinstance(p, dict) else p)
+                participants = [_anon(fix_mojibake(p.get("name") if isinstance(p, dict) else p), key)
                                 for p in data.get("participants", [])]
                 tt = data.get("thread_type")
                 if tt:
                     explicit_group = tt == "RegularGroup"
             conv = src.conv(key, title)
             for m in data.get("messages", []):
-                sender = fix_mojibake(m.get("sender_name") or "") or None
+                sender = _anon(fix_mojibake(m.get("sender_name") or ""), key)
                 ts = m.get("timestamp_ms")
                 ts = ts / 1000.0 if ts is not None else float(m.get("timestamp", 0))
                 text = fix_mojibake(m.get("content"))
@@ -76,6 +119,16 @@ def parse_classic(threads: dict, platform: str) -> ParsedSource:
             if p:
                 conv.participants.add(p)
         conv.is_group = explicit_group if explicit_group is not None else len(conv.participants) > 2
+        for p in conv.participants:
+            if p.startswith(ANON_PREFIX):
+                src.display_names[p] = "Facebook user" if platform == "messenger" else "Instagram user"
+        untitled.append((conv, tdir))
+    owner = src.infer_owner()
+    for conv, tdir in untitled:
+        if conv.title == tdir or not conv.title.strip():
+            # an untitled chat (e.g. with a deactivated account): name it after the other people
+            names = [src.display_names.get(p, p) for p in sorted(conv.participants) if p != owner]
+            conv.title = ", ".join(names) or tdir
     return src
 
 
