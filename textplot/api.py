@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import dumps, stats
+from . import browse, dumps, stats
 from .importers import Context, load_path
 from .model import PLATFORMS
 from .store import Store
@@ -174,6 +174,34 @@ def create_app(db_path: str = "textplot.db") -> FastAPI:
     def delete_source(sid: int):
         store.delete_source(sid)
         return {"ok": True}
+
+    # ---------------------------------------------------------------- message browser
+    @app.get("/api/sources/{sid}/conversations")
+    def source_conversations(sid: int):
+        if not store.con.execute("SELECT 1 FROM sources WHERE id = ?", (sid,)).fetchone():
+            raise HTTPException(404, "No such source")
+        return browse.conversations(store, sid)
+
+    @app.get("/api/conversations/{cid}")
+    def conversation(cid: int, source: Optional[int] = None):
+        c = browse.conversation(store, cid, source)
+        if not c:
+            raise HTTPException(404, "No such conversation")
+        return c
+
+    @app.get("/api/conversations/{cid}/messages")
+    def conversation_messages(cid: int, source: Optional[int] = None, before: Optional[int] = None,
+                              after: Optional[int] = None, around: Optional[int] = None,
+                              date: Optional[str] = None, limit: int = 120):
+        return browse.messages(store, cid, source, before, after, around, date, limit)
+
+    @app.get("/api/conversations/{cid}/days")
+    def conversation_days(cid: int, source: Optional[int] = None):
+        return {"days": browse.days(store, cid, source)}
+
+    @app.get("/api/search")
+    def search(q: str, source: Optional[int] = None, conversation: Optional[int] = None, limit: int = 200):
+        return browse.search(store, q, source, conversation, limit)
 
     @app.post("/api/import/path")
     def import_path(body: PathImport):
@@ -447,6 +475,8 @@ def create_app(db_path: str = "textplot.db") -> FastAPI:
 
         @app.get("/{path:path}")
         def spa(path: str):
+            if path == "api" or path.startswith("api/"):
+                raise HTTPException(404, f"Unknown API route /{path} (is the server older than the web build? Restart it.)")
             f = WEB_DIST / path
             if path and f.is_file() and WEB_DIST in f.resolve().parents:
                 return FileResponse(f)

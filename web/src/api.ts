@@ -71,6 +71,22 @@ export interface Ranking { periods: string[]; ranks: Record<string, { id: number
 export interface Unresolved { id: number; title: string; platform: string; message_count: number; members: { id: number; name: string; handle: string }[] }
 export interface PlatformInfo { id: string; name: string; help: string }
 
+// ---- message browser
+export interface ConvRow {
+  id: number; title: string; platform: string; is_group: number; counterpart_id: number | null
+  messages: number; total_messages: number; first_ts: number; last_ts: number
+  last_text: string | null; last_kind: string; last_is_me: number
+}
+export interface ConvInfo {
+  id: number; title: string; platform: string; is_group: number; counterpart_id: number | null
+  messages: number; in_source: number; first_ts: number | null; last_ts: number | null
+  source_first_ts: number | null; source_last_ts: number | null
+  members: { id: number; name: string; is_me: number }[]
+}
+export interface Msg { id: number; ts: number; kind: string; text: string | null; is_me: number; source_id: number; sender: string | null; person_id: number | null }
+export interface MsgPage { messages: Msg[]; has_older: boolean; has_newer: boolean; anchor: number | null }
+export interface SearchHit extends Msg { conversation_id: number; conversation_title: string; is_group: number }
+
 // ---- personal data dumps
 export interface DumpRec { t: 'rec'; title?: string; time?: number; fields: [string, DumpNode][] }
 export type DumpNode =
@@ -132,6 +148,13 @@ export const api = {
   unresolved: () => req<Unresolved[]>('GET', '/api/conversations/unresolved'),
   sources: () => req<SourceRow[]>('GET', '/api/sources'),
   deleteSource: (id: number) => req('DELETE', `/api/sources/${id}`),
+  sourceConversations: (sid: number) => req<ConvRow[]>('GET', `/api/sources/${sid}/conversations`),
+  conversation: (cid: number, source?: number) => req<ConvInfo>('GET', `/api/conversations/${cid}` + qs({ source })),
+  messages: (cid: number, o: { source?: number; before?: number; after?: number; around?: number; date?: string; limit?: number }) =>
+    req<MsgPage>('GET', `/api/conversations/${cid}/messages` + qs(o)),
+  conversationDays: (cid: number, source?: number) => req<{ days: [string, number][] }>('GET', `/api/conversations/${cid}/days` + qs({ source })),
+  search: (q: string, o: { source?: number; conversation?: number; limit?: number }) =>
+    req<{ results: SearchHit[]; total: number }>('GET', '/api/search' + qs({ q, ...o })),
   importPath: (path: string, platform?: string) => req<{ job: string }>('POST', '/api/import/path', { path, platform: platform || null }),
   upload: (files: File[], platform?: string) => {
     const fd = new FormData()

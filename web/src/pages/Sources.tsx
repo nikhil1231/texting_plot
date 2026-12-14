@@ -105,7 +105,7 @@ export default function Sources() {
                 <td className="num">{fmt(s.conversation_count)}</td>
                 <td className="small">{fmtDate(s.first_day, { year: 'numeric', month: 'short' })} – {fmtDate(s.last_day, { year: 'numeric', month: 'short' })}</td>
                 <td className="small muted">{fmtDate(s.imported_at)}</td>
-                <td><button className="btn ghost small danger" onClick={() => del(s.id, s.label)}>Remove</button></td>
+                <td className="nowrap"><a className="btn ghost small" href={`#/messages/${s.id}`}>Browse</a><button className="btn ghost small danger" onClick={() => del(s.id, s.label)}>Remove</button></td>
               </tr>
             ))}</tbody>
           </table>

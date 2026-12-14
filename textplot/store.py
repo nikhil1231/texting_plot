@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS ix_msg_conv_day ON messages(conversation_id, day);
 CREATE INDEX IF NOT EXISTS ix_msg_day ON messages(day);
 CREATE INDEX IF NOT EXISTS ix_msg_source ON messages(source_id);
+CREATE INDEX IF NOT EXISTS ix_msg_conv_ts ON messages(conversation_id, ts);
 CREATE INDEX IF NOT EXISTS ix_msg_handle ON messages(handle_id);
 CREATE INDEX IF NOT EXISTS ix_conv_cp ON conversations(counterpart_id);
 CREATE INDEX IF NOT EXISTS ix_handles_person ON handles(person_id);

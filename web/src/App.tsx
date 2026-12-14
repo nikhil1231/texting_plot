@@ -4,6 +4,7 @@ import { Ctx, useData } from './components'
 import DataDumps from './pages/DataDumps'
 import Explore from './pages/Explore'
 import Identities from './pages/Identities'
+import Messages from './pages/Messages'
 import Overview from './pages/Overview'
 import People from './pages/People'
 import Rankings from './pages/Rankings'
@@ -13,6 +14,7 @@ import { Mode, platformOrder } from './theme'
 const NAV = [
   { id: 'overview', label: 'Overview', icon: 'M3 13h4v8H3zM10 8h4v13h-4zM17 3h4v18h-4z' },
   { id: 'explore', label: 'Timeline', icon: 'M3 17l5-6 4 3 6-8 3 3' },
+  { id: 'messages', label: 'Messages', icon: 'M4 5h16v11H9l-5 4V5zM8 9h8M8 12h5' },
   { id: 'people', label: 'People', icon: 'M9 11a4 4 0 100-8 4 4 0 000 8zM2 21c0-4 3-6 7-6s7 2 7 6M17 11a3 3 0 100-6M18 15c2.5.4 4 2 4 5' },
   { id: 'rankings', label: 'Rankings', icon: 'M4 18l5-5 4 3 7-9M4 6h4M16 18h4' },
   { id: 'identities', label: 'Identities', icon: 'M8 7a3 3 0 106 0 3 3 0 00-6 0zM4 20c1-4 4-5 7-5s6 1 7 5M17 4l3 3-3 3M7 4L4 7l3 3' },
@@ -106,6 +108,7 @@ export default function App() {
           {page === 'overview' && <Overview />}
           {page === 'explore' && <Explore />}
           {(page === 'people' || page === 'group') && <People kind={page === 'group' ? 'group' : 'person'} id={route.arg ? Number(route.arg) : null} />}
+          {page === 'messages' && <Messages arg={route.arg} />}
           {page === 'rankings' && <Rankings />}
           {page === 'identities' && <Identities />}
           {page === 'sources' && <Sources />}
