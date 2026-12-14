@@ -120,6 +120,11 @@ def create_app(db_path: str = "textplot.db") -> FastAPI:
     app = FastAPI(title="textplot")
     app.state.store = store
 
+    @app.get("/health")
+    def health():
+        store.con.execute("SELECT 1").fetchone()
+        return {"ok": True}
+
     def filters(platforms: Optional[str], start: Optional[str], end: Optional[str], direction: str,
                 kinds: Optional[str] = None) -> stats.Filters:
         return stats.Filters((platforms or "").split(","), start, end, direction, (kinds or "").split(","))

@@ -1,0 +1,12 @@
+.git
+.venv
+.claude
+.vscode
+.pytest_cache
+**/__pycache__
+data
+msgs
+legacy
+textplot.db*
+web/node_modules
+web/dist

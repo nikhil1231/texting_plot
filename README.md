@@ -5,6 +5,7 @@ platforms, merges them into one local SQLite database, links each person's accou
 platforms, and shows it all in a web UI.
 
 Nothing leaves your computer: the server listens on `127.0.0.1` and all data is in `textplot.db`.
+The deployed copy on the home box is LAN-only (see [On the home box](#on-the-home-box)).
 
 ## Supported exports
 
@@ -29,11 +30,10 @@ records an old (2019-2021) export left for the same messages, and its friends li
 
 ## Running it
 
-Requirements: Python 3.10+ and Node 18+ (Node is only needed to build the UI).
+Requirements: Python 3.10+, [uv](https://docs.astral.sh/uv/) and Node 18+ (Node is only needed to build the UI).
 
 ```powershell
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
+uv sync
 cd web; npm install; npm run build; cd ..
 .venv\Scripts\python -m textplot serve
 ```
@@ -71,10 +71,23 @@ The account owner ("you") comes from the export when it says so (Skype, Telegram
 it's the participant common to every chat, or the name you've already been seen under on another
 platform. You can always correct it on the Identities page.
 
+## On the home box
+
+The laptop runs it in Docker, deployed by `nikhil1231/infra` (`stacks/textplot`): every push to
+`master` is built and redeployed within a couple of minutes. It's LAN-only, with no Cloudflare hostname and no
+login: `http://<box>:8765` from the home network.
+
+- State: `~/data/textplot` on the box, mounted at `/data`, which is the container's working directory.
+  It holds `textplot.db` and the raw exports in `data/`. Personal-data folders are stored by relative
+  paths (`data/facebook-...`), so they resolve both there and in a checkout that has the same layout.
+  To import from the Sources page, give a path under `/data`, e.g. `/data/data/whatsapp`.
+- Env vars: none. The image runs `python -m textplot --db /data/textplot.db serve --host 0.0.0.0`.
+- Health: `GET /health`.
+
 ## Development
 
 ```powershell
-.venv\Scripts\python -m pytest tests          # parser, store and API tests on synthetic exports
+uv run pytest tests                            # parser, store and API tests on synthetic exports
 cd web; npm run dev                            # UI with hot reload on :5173 (proxies /api to :8765)
 ```
 
