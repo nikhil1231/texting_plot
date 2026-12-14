@@ -103,7 +103,7 @@ def add_dump(store, path: str, platform: Optional[str] = None, label: Optional[s
     plat = platform or plat
     dumps = list_dumps(store)
     for d in dumps:
-        if Path(d["path"]) == root:
+        if Path(d["path"]).resolve() == root.resolve():
             return d
     d = {"id": uuid.uuid4().hex[:8], "platform": plat, "path": str(root), "added": time.time(),
          "label": label or root.name, "exported": _export_time(root)}

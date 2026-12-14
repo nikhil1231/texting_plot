@@ -405,7 +405,7 @@ def create_app(db_path: str = "textplot.db") -> FastAPI:
     # ---------------------------------------------------------------- personal data dumps
     def dump_root(did: str) -> Path:
         try:
-            return Path(dumps.get_dump(store, did)["path"])
+            return Path(dumps.get_dump(store, did)["path"]).resolve()  # stored paths may be relative
         except KeyError:
             raise HTTPException(404, "Unknown data dump")
 
@@ -413,7 +413,7 @@ def create_app(db_path: str = "textplot.db") -> FastAPI:
     def list_dumps():
         out = []
         for d in dumps.list_dumps(store):
-            root = Path(d["path"])
+            root = Path(d["path"]).resolve()
             d = dict(d, available=root.is_dir())
             if d["available"]:
                 d["profile"] = dumps.profile(root)

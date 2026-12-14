@@ -90,3 +90,25 @@ def test_snapchat_dump(tmp_path):
     assert item["time"] and all(label != "Date" for label, _ in item["fields"])
     g = c.get(f"/api/dumps/{d['id']}/gallery", params={"path": "memories"}).json()
     assert [i["name"][:4] for i in g["items"]] == ["2021", "2019"]  # newest first
+
+
+def test_dump_stored_by_relative_path(tmp_path, monkeypatch):
+    """A dump path relative to the working directory (as the deployed copy stores them) still
+    serves its tree and media, and re-adding the folder finds the same dump."""
+    sc = tmp_path / "data" / "snapchat-sam"
+    w(sc / "json" / "account.json", {"Basic Information": {"Username": "sam1"}})
+    w(sc / "json" / "chat_history.json", {"alice": []})
+    w(sc / "json" / "friends.json", {"Friends": []})
+    (sc / "memories").mkdir()
+    (sc / "memories" / "2019-04-03_abc-main.jpg").write_bytes(b"\xff\xd8")
+    monkeypatch.chdir(tmp_path)
+    c = TestClient(create_app(tmp_path / "t.db"))
+    d = c.post("/api/dumps", json={"path": str(sc)}).json()
+    store = c.app.state.store
+    store.set_setting("data_dumps", [dict(d, path="data/snapchat-sam")])
+    assert c.get("/api/dumps").json()[0]["available"]
+    assert c.get(f"/api/dumps/{d['id']}/tree").status_code == 200
+    g = c.get(f"/api/dumps/{d['id']}/gallery", params={"path": "memories"}).json()
+    assert [i["uri"] for i in g["items"]] == ["memories/2019-04-03_abc-main.jpg"]
+    assert c.get(f"/api/dumps/{d['id']}/media", params={"path": g["items"][0]["uri"]}).status_code == 200
+    assert c.post("/api/dumps", json={"path": str(sc)}).json()["id"] == d["id"]
